@@ -31,7 +31,7 @@ owner-only Unix sockets for the session and a separate root-verified system
 endpoint. Windows targets the tested TM2309 firmware and NTAG5 driver; Linux
 qualifies device paths independently.
 
-The Home Assistant extension stays under `custom_components/pc_manager`.
+The Home Assistant extension stays under `custom_components/redmibook_manager`. Its original registry domain preserves installed config entries, device links and automations across product renames.
 The session exposes its pinned TLS transport and mDNS discovery. MCP is a separate
 listener and permission scope. Authenticated MCP clients use the session ID returned
 during initialization. Repeated control requests within the retry window reuse

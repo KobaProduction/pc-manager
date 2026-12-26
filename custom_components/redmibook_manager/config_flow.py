@@ -18,6 +18,7 @@ from .client import AuthenticationFailed, ConnectionFailed, Identity, endpoint
 from .const import (
     CONF_DEVICE_NAME,
     CONF_PAIRING_CODE,
+    CONF_REGISTRY_ID,
     CONF_SERVER_FINGERPRINT,
     DEFAULT_PORT,
     DOMAIN,
@@ -93,8 +94,15 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         device_id = next((value for domain, value in device.identifiers if domain == DOMAIN), None)
         if device_id is None or not SHA256_HEX.fullmatch(device_id):
             return self.async_abort(reason="invalid_discovery")
-        entry = await self.async_set_unique_id(device_id)
-        if entry is None or entry.entry_id not in device.config_entries:
+        known = next((
+            item for item in self._async_current_entries()
+            if item.entry_id in device.config_entries
+            and item.data.get(CONF_REGISTRY_ID, item.unique_id) == device_id
+        ), None)
+        if known is None or not known.unique_id:
+            return self.async_abort(reason="invalid_discovery")
+        entry = await self.async_set_unique_id(known.unique_id)
+        if entry is not known:
             return self.async_abort(reason="invalid_discovery")
         return await self._rediscover(entry, str(address), entry.data[CONF_PORT])
 
@@ -109,7 +117,7 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 runtime = await make_runtime(self.hass, {**original, **updates})
                 try:
-                    await runtime.client.connect(entry.unique_id)
+                    await runtime.client.connect(entry.unique_id, migrate=CONF_REGISTRY_ID not in original)
                 finally:
                     await runtime.close()
             except (ConnectionFailed, ValueError):
@@ -188,6 +196,7 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(identity.device_id)
                 if entry is not None:
                     self._abort_if_unique_id_mismatch()
+                    data[CONF_REGISTRY_ID] = entry.data.get(CONF_REGISTRY_ID) or identity.device_id
                     previous = entry.data.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
                     title = identity.name if entry.title == previous else entry.title
                     return self.async_update_reload_and_abort(entry, data=data, title=title)
@@ -234,6 +243,7 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 if identity is None:
                     raise ConnectionFailed
             data[CONF_DEVICE_NAME] = identity.name
+            data[CONF_REGISTRY_ID] = identity.device_id
             return identity, data
         finally:
             await runtime.close()

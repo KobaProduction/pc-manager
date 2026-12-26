@@ -26,18 +26,18 @@ class RemoteEntity(Entity):
         self.runtime = runtime
         self.key = key
         identity = runtime.client.identity
-        if identity is None:
+        if identity is None or self.runtime.registry_id is None:
             raise RuntimeError("A laptop identity is required before adding entities")
-        self._attr_unique_id = f"{identity.device_id}-{key}"
+        self._attr_unique_id = f"{runtime.registry_id}-{key}"
         self._attr_translation_key = key
 
     @property
     def device_info(self) -> DeviceInfo | None:
         identity = self.runtime.client.identity
-        if identity is None:
+        if identity is None or self.runtime.registry_id is None:
             return None
         return DeviceInfo(
-            identifiers={(DOMAIN, identity.device_id)},
+            identifiers={(DOMAIN, self.runtime.registry_id)},
             name=identity.name,
             manufacturer="Koba Production",
             model=identity.model or "Koba PC Manager",

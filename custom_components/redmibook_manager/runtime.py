@@ -25,6 +25,7 @@ from .client import (
 )
 from .const import (
     CONF_DEVICE_NAME,
+    CONF_REGISTRY_ID,
     CONF_SERVER_FINGERPRINT,
     CONF_TRUSTED_CA,
     DOMAIN,
@@ -38,6 +39,7 @@ class Runtime:
     def __init__(self, hass: HomeAssistant, session: ClientSession, client: LaptopClient) -> None:
         self.hass = hass
         self.client = client
+        self.registry_id: str | None = None
         self._session = session
         self._listeners: set[Callable[[], None]] = set()
         self._task: asyncio.Task[None] | None = None
@@ -63,15 +65,27 @@ class Runtime:
 
     async def connect(self, entry: PCManagerEntry) -> None:
         """Connect to the configured identity and synchronize the device registry."""
-        await self.client.connect(entry.unique_id)
+        original = entry.data
+        await self.client.connect(entry.unique_id, migrate=CONF_REGISTRY_ID not in original)
         identity = self.client.identity
         if identity is None:
             raise ConnectionFailed("Laptop identity is unavailable")
-        previous = entry.data.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
-        if entry.data.get(CONF_DEVICE_NAME) != identity.name:
+        if entry.data is not original:
+            raise ConnectionFailed("Configuration changed while connecting")
+        self.registry_id = original.get(CONF_REGISTRY_ID) or entry.unique_id or identity.device_id
+        data = {**original, CONF_DEVICE_NAME: identity.name}
+        if not self.client.legacy_host:
+            data[CONF_REGISTRY_ID] = self.registry_id
+        if entry.unique_id != identity.device_id and any(
+            other.entry_id != entry.entry_id and other.unique_id == identity.device_id
+            for other in self.hass.config_entries.async_entries(DOMAIN)
+        ):
+            raise ConnectionFailed("Laptop already registered")
+        if data != original or entry.unique_id != identity.device_id:
+            previous = original.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
             title = identity.name if entry.title == previous else entry.title
             self.hass.config_entries.async_update_entry(
-                entry, title=title, data={**entry.data, CONF_DEVICE_NAME: identity.name}
+                entry, title=title, data=data, unique_id=identity.device_id
             )
         self._sync_device(entry, identity)
 
@@ -80,7 +94,7 @@ class Runtime:
         registry = dr.async_get(self.hass)
         device = registry.async_get_or_create(
             config_entry_id=entry.entry_id,
-            identifiers={(DOMAIN, identity.device_id)},
+            identifiers={(DOMAIN, self.registry_id)},
             name=identity.name,
         )
         # A MAC is a hint for DHCP discovery. Never merge two registry devices by MAC.

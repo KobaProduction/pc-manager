@@ -153,7 +153,7 @@ lock and shutdown acceptance runs in an isolated environment.
 
 ## Native Home Assistant integration
 
-Home Assistant uses a direct, authenticated WebSocket connection to the resident session. HACS installs the integration from custom_components/pc_manager. The laptop retains all execution, native
+Home Assistant uses a direct, authenticated WebSocket connection to the resident session. HACS installs the integration from custom_components/redmibook_manager. The laptop retains all execution, native
 qualification and permission rules. Home Assistant owns entity presentation and
 its connection credentials; it does not duplicate hardware logic or install
 Python into the laptop application.
@@ -201,7 +201,7 @@ certificate.
 If the laptop firewall blocks incoming connections, allow the configured TCP port
 from the Home Assistant host on the trusted network.
 
-For local development, copy `custom_components/pc_manager` into the Home
+For local development, copy `custom_components/redmibook_manager` into the Home
 Assistant configuration directory under `custom_components` and restart HA. Once
 a compatible revision is published, add the GitHub repository to HACS as a custom
 repository of type Integration. Update the HACS integration and restart Home

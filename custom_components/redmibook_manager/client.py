@@ -22,6 +22,7 @@ from aiohttp import (
     Fingerprint,
     ServerFingerprintMismatch,
     WSCloseCode,
+    WSServerHandshakeError,
     WSMsgType,
 )
 from yarl import URL
@@ -197,6 +198,7 @@ class LaptopClient:
         self._url = url
         self._token = token
         self._tls = tls
+        self.legacy_host = False
         self._socket: ClientWebSocketResponse | None = None
         self._pending: tuple[str, asyncio.Future[str]] | None = None
         self._queued_preset: asyncio.Future[str] | None = None
@@ -204,11 +206,11 @@ class LaptopClient:
         self.snapshot: Snapshot | None = None
         self.on_change: Callable[[], None] = lambda: None
 
-    async def connect(self, expected_id: str | None = None) -> None:
+    async def connect(self, expected_id: str | None = None, *, migrate: bool = False) -> None:
         """Authenticate and acquire an initial snapshot before exposing the device."""
         try:
             async with asyncio.timeout(HANDSHAKE_TIMEOUT):
-                await self._connect(expected_id)
+                await self._connect(expected_id, migrate=migrate)
         except ServerFingerprintMismatch as err:
             await self.disconnect()
             raise AuthenticationFailed("Laptop certificate changed") from err
@@ -243,10 +245,21 @@ class LaptopClient:
             raise InvalidProtocol("Invalid pairing reply")
         return identity, token
 
-    async def _connect(self, expected_id: str | None) -> None:
-        socket = await self._session.ws_connect(
-            self._url, ssl=self._tls, heartbeat=20, max_msg_size=MAX_FRAME
+    async def _open(self, url: URL) -> ClientWebSocketResponse:
+        return await self._session.ws_connect(
+            url, ssl=self._tls, heartbeat=20, max_msg_size=MAX_FRAME
         )
+
+    async def _connect(self, expected_id: str | None, *, migrate: bool) -> None:
+        self.legacy_host = False
+        try:
+            socket = await self._open(self._url)
+        except WSServerHandshakeError as err:
+            # An existing installation can update the HA component before the desktop.
+            if err.status != 404 or not migrate or not expected_id:
+                raise
+            socket = await self._open(self._url.with_path("/redmibook/v1"))
+            self.legacy_host = True
         self._socket = socket
         await socket.send_json(
             {"type": "auth", "protocol": PROTOCOL, "token": self._token}
@@ -254,7 +267,12 @@ class LaptopClient:
         frame = await _frame(socket)
         if frame.get("type") in ("auth_error", "auth_denied"):
             raise AuthenticationFailed("Laptop rejected the saved credential")
-        identity = _identity(frame, "auth_ok", expected_id)
+        # Only the first transition from path ID to hardware ID can use the
+        # original pinned certificate and saved access credential as proof.
+        adopt = (migrate and not self.legacy_host and isinstance(self._tls, Fingerprint)
+                 and expected_id is not None and DEVICE_ID.fullmatch(expected_id)
+                 and PAIRING_TOKEN.fullmatch(self._token))
+        identity = _identity(frame, "auth_ok", None if adopt else expected_id)
         snapshot = await _subscribe(socket)
         self.identity = identity
         self.snapshot = snapshot

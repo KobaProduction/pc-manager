@@ -1,6 +1,8 @@
 """Koba PC Manager integration identifiers."""
 
-DOMAIN = "pc_manager"
+# This registry namespace is permanent: changing it orphans existing entries.
+DOMAIN = "redmibook_manager"
+CONF_REGISTRY_ID = "registry_id"
 CONF_TRUSTED_CA = "trusted_ca"
 CONF_PAIRING_CODE = "pairing_code"
 CONF_SERVER_FINGERPRINT = "server_fingerprint"
