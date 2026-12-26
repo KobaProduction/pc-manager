@@ -3,6 +3,11 @@ use tokio::sync::oneshot;
 
 pub enum IntegrationMutation {
     Change(Change),
+    HomeAssistantConnected {
+        id: String,
+        at: u64,
+        source: String,
+    },
     HomeAssistantToken {
         digest: String,
         gate: interprocess_communication::integrations::PairingGate,

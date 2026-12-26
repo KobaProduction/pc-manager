@@ -171,8 +171,10 @@ impl Fixture {
         let digest = config::token_digest(&crate::entropy::credential().unwrap()).unwrap();
         let listener = &mut self.scoped.home_assistant;
         listener.enabled = true;
-        listener.token_digest.clone_from(&digest);
         listener.permissions.devices = Permissions::DEFAULT_DEVICES;
+        listener
+            .add_home(digest.clone(), &crate::entropy::OsEntropy)
+            .unwrap();
         self.caller = Caller::HomeAssistant {
             digest,
             peer: peer(listener.port),
@@ -181,8 +183,8 @@ impl Fixture {
     }
 
     fn allow_saver(&mut self) {
-        self.scoped
-            .home_assistant
+        self.scoped.home_assistant.tokens[0]
+            .connection
             .permissions
             .set_device(DevicePermission::EnergySaver, true);
         self.settings.send_replace(Arc::new(self.scoped.clone()));
@@ -278,4 +280,74 @@ fn lock(gateway: Gateway, caller: Caller) -> tokio::task::JoinHandle<Outcome> {
             .control(caller, Some("session".into()), "1".into(), Control::Lock)
             .await
     })
+}
+
+impl Fixture {
+    fn pair_home(&mut self) -> (String, Caller) {
+        let secret = crate::entropy::credential().unwrap();
+        let digest = config::token_digest(&secret).unwrap();
+        let listener = &mut self.scoped.home_assistant;
+        listener.enabled = true;
+        listener
+            .add_home(digest, &crate::entropy::OsEntropy)
+            .unwrap();
+        let address = peer(listener.port);
+        self.settings.send_replace(Arc::new(self.scoped.clone()));
+        let caller = self
+            .gateway
+            .authenticate_home_assistant(&secret, address)
+            .ok()
+            .unwrap();
+        (secret, caller)
+    }
+
+    fn change(&mut self, change: Change) {
+        self.scoped
+            .apply(change, &crate::entropy::OsEntropy)
+            .unwrap();
+        self.settings.send_replace(Arc::new(self.scoped.clone()));
+    }
+}
+
+#[tokio::test]
+async fn homes_have_independent_live_permissions_and_revocation() {
+    let mut f = fixture();
+    let (key, first) = f.pair_home();
+    let (_, second) = f.pair_home();
+    let mut home = f.scoped.public().home_assistant_connections.remove(0);
+    let id = home.id.clone();
+    home.name = "Apartment".into();
+    home.permissions.lock = false;
+    f.change(Change::EditHomeAssistantConnection(home));
+    assert!(!f.gateway.grant(&first).unwrap().lock);
+    assert!(f.gateway.grant(&second).unwrap().lock);
+    f.change(Change::DeleteHomeAssistantConnection(id));
+    assert!(f.gateway.grant(&first).is_none());
+    let address = peer(f.scoped.home_assistant.port);
+    let rejected = f.gateway.authenticate_home_assistant(&key, address);
+    assert!(rejected.is_err());
+    assert!(f.gateway.grant(&second).unwrap().lock);
+    assert!(f.gateway.grant(&f.caller).is_some());
+}
+
+#[tokio::test]
+async fn overlapping_home_sessions_keep_presence_until_the_last_disconnect() {
+    let mut f = fixture();
+    let (_, first) = f.pair_home();
+    let (_, second) = f.pair_home();
+    let homes = &f.scoped.home_assistant;
+    let id = &homes.tokens[0].connection.id;
+    let other = &homes.tokens[1].connection.id;
+    let gateway = &f.gateway;
+    let active = gateway.home_subscription(&first, "A".into()).await.unwrap();
+    let reconnect = gateway.home_subscription(&first, "A".into()).await.unwrap();
+    let _other = gateway
+        .home_subscription(&second, "B".into())
+        .await
+        .unwrap();
+    drop(active);
+    assert!(f.gateway.homes.activity(homes)[id].connected);
+    drop(reconnect);
+    assert!(!f.gateway.homes.activity(homes)[id].connected);
+    assert!(f.gateway.homes.activity(homes)[other].connected);
 }

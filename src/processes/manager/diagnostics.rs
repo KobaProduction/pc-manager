@@ -120,6 +120,7 @@ fn integration_page(name: &str) -> io::Result<(Page, Option<PreviewDialog>)> {
         "pairing" => (Page::HomeAssistant, Preview::Pairing),
         "ha-addresses" => (Page::HomeAssistant, Preview::Addresses),
         "mcp-addresses" => (Page::Mcp, Preview::Addresses),
+        "ha-permissions" => (Page::HomeAssistant, Preview::Permissions),
         "mcp-permissions" => (Page::Mcp, Preview::Permissions),
         _ => return Err(invalid_arguments()),
     };

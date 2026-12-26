@@ -23,6 +23,8 @@ pub(crate) mod projection;
 mod tls;
 
 mod network;
+#[path = "../../../interface_adapters/session/home_presence.rs"]
+mod presence;
 #[path = "../../../interface_adapters/session/websocket.rs"]
 mod websocket;
 
@@ -92,6 +94,7 @@ impl Binding {
             settings: self.settings.borrow().public(),
             addresses: Vec::new(),
             home_assistant_ready: false,
+            home_assistant_activity: std::collections::BTreeMap::new(),
             mcp_ready: false,
             mcp_authority: None,
         })
@@ -172,6 +175,9 @@ fn admin_reply(
     AdminReply {
         state: AdminState {
             settings: gateway.settings.borrow().public(),
+            home_assistant_activity: gateway
+                .homes
+                .activity(&gateway.settings.borrow().home_assistant),
             ..current.clone()
         },
         error,

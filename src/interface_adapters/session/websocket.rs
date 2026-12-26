@@ -72,7 +72,7 @@ fn upgrade_connection(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Ok(slot) = gateway.connected.clone().try_acquire_owned() else {
+    let Some(slot) = gateway.homes.acquire() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     upgrade
@@ -137,9 +137,17 @@ struct AuthRequest {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Subscribe { id: String },
-    Command { id: String, command: Command },
-    Ping { id: String },
+    Subscribe {
+        id: String,
+        instance: Option<String>,
+    },
+    Command {
+        id: String,
+        command: Command,
+    },
+    Ping {
+        id: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -170,10 +178,7 @@ async fn control_connection(
     gateway: &Gateway,
     peer: Peer,
 ) -> io::Result<()> {
-    let auth: AuthRequest = timeout(AUTH_DEADLINE, read(socket)).await??;
-    if auth.kind != "auth" || auth.protocol != 1 {
-        return Err(rejected());
-    }
+    let auth = read_auth(socket).await?;
     let caller = match gateway.authenticate_home_assistant(&auth.token, peer) {
         Ok(caller) => caller,
         Err(HomeAssistantAuthError::InvalidCredential) => {
@@ -181,21 +186,49 @@ async fn control_connection(
         }
         Err(HomeAssistantAuthError::Unavailable) => return Err(rejected()),
     };
-    send(socket, gateway.identity("auth_ok", peer)).await?;
-    let id = subscribe(socket).await?;
+    let (id, source) =
+        subscribe(socket, gateway.identity("auth_ok", peer), peer.remote.ip()).await?;
     let mut stream = Stream::new(gateway, caller, peer.local.port());
     stream.publish(socket, Some(id)).await?;
+    let _active = gateway.home_subscription(&stream.caller, source).await?;
     stream.follow(socket).await
 }
 
-async fn subscribe(socket: &mut WebSocket) -> io::Result<String> {
-    let Request::Subscribe { id } = timeout(AUTH_DEADLINE, read::<Request>(socket)).await?? else {
+async fn read_auth(socket: &mut WebSocket) -> io::Result<AuthRequest> {
+    let auth: AuthRequest = timeout(AUTH_DEADLINE, read(socket)).await??;
+    if auth.kind != "auth" || auth.protocol != 1 {
+        return Err(rejected());
+    }
+    Ok(auth)
+}
+
+async fn subscribe(
+    socket: &mut WebSocket,
+    mut identity: Value,
+    address: std::net::IpAddr,
+) -> io::Result<(String, String)> {
+    identity["accepts_instance"] = json!(true);
+    send(socket, identity).await?;
+    let Request::Subscribe { id, instance } =
+        timeout(AUTH_DEADLINE, read::<Request>(socket)).await??
+    else {
         return Err(rejected());
     };
     if !valid_id(&id) {
         return Err(rejected());
     }
-    Ok(id)
+    let source = instance
+        .filter(|label| valid_label(label))
+        .unwrap_or_else(|| address.to_string());
+    Ok((id, source))
+}
+
+fn valid_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.len() <= 256
+        && !label.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
 }
 
 struct Stream<'a> {
@@ -291,7 +324,7 @@ impl<'a> Stream<'a> {
             Request::Ping { id } if valid_id(&id) => {
                 send(socket, json!({"type": "pong", "id": id})).await
             }
-            Request::Subscribe { id } if valid_id(&id) => self.publish(socket, Some(id)).await,
+            Request::Subscribe { id, .. } if valid_id(&id) => self.publish(socket, Some(id)).await,
             Request::Command { id, command } if valid_id(&id) => {
                 self.command(socket, id, command).await
             }

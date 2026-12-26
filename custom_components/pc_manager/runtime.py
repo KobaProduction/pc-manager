@@ -20,6 +20,7 @@ from .client import (
     Identity,
     LaptopClient,
     endpoint,
+    instance_label,
     reject_redirect,
 )
 from .const import (
@@ -61,6 +62,10 @@ class Runtime:
 
     async def connect(self, entry: PCManagerEntry) -> None:
         """Connect to the configured identity and synchronize the device registry."""
+        config = self.hass.config
+        self.client.instance = instance_label(
+            config.location_name, config.external_url, config.internal_url
+        )
         await self.client.connect(entry.unique_id)
         identity = self.client.identity
         if identity is None:

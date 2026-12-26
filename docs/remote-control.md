@@ -124,7 +124,7 @@ The authenticated identity includes the hardware model when the OS reports it.
 
 Both interfaces start disabled. The resident session owns persisted settings and
 validates changes through its preference-command path. Enabling a transport does
-not implicitly authorize every write. Home Assistant and each named MCP connection
+not implicitly authorize every write. Each paired home and each named MCP connection
 have separate grants for brightness, volume and mute, media playback, firmware
 profile, OS power scheme, session lock and shutdown. An MCP token also has its own
 read grant. Revoking a grant immediately removes advertised actions and rejects
@@ -137,7 +137,7 @@ its own enable switch and shows connection settings while the integration is
 enabled. Apply appears beside the port after an edit and commits only that port.
 MCP network scope applies immediately. Both pages open connection management
 from their connection list. Save commits edits for the selected connection.
-New named MCP connections start with the Home Assistant control defaults. Remote
+New named MCP connections start with the standard control defaults. Remote
 shutdown requires a separate grant. Existing connections keep their saved access.
 Changing MCP authentication or granting remote shutdown requires confirmation.
 Disabling an integration closes its listener and preserves connection settings.
@@ -185,15 +185,28 @@ certificate validation and bounded framing/queues; never send a token in a URL.
 
 Open Home Assistant in Manager's sidebar. Use port 9171 or select another port.
 New configurations allow session lock and start with shutdown disabled. Standard
-device control follows the integration switch. Open the pairing code dialog to
-generate and copy a one-time code. The resident session owns a stable per-user
+device control follows the integration switch. Choose **Add connection** to generate
+and copy a one-time code. The resident session owns a stable per-user
 TLS identity and keeps its private key in
 the user data directory. It shares the public fingerprint through authenticated
 local IPC. The copied code includes the fingerprint and a secret valid for five
 minutes. Leaving the page, minimizing Manager, disabling the integration or
 losing the local preference connection invalidates the pending code and withdraws
 discovery. The session rejects pairing while that page is closed. Successful
-pairing consumes the code and writes the replacement credential before replying.
+pairing consumes the code and saves a separate credential verifier before replying.
+
+Pair each Home Assistant instance with a fresh code. Up to 16 homes may connect
+at once. Existing installations retain the original key and permissions under
+the same connection. On each authenticated subscription the integration can
+report the configured instance name and hostname (external URL first, then
+internal). Without this label Manager shows the peer IP address. This is display
+metadata only. **Configure** sets a persistent manual name and permissions for
+one connection. **Default permissions** applies only to future pairings. **Revoke**
+disconnects only that home. Re-pairing after a lost token creates a new entry,
+so revoke the obsolete entry separately. Each row shows live subscriptions and
+the most recent successful subscription time. The PC must be reachable from
+each home. Discovery requires multicast connectivity on the relevant network.
+
 The installed Home Assistant integration keeps its access token for normal
 reconnection without opening Manager. Transport failures retry the saved token.
 Reauthentication follows an explicit credential rejection or a changed pinned

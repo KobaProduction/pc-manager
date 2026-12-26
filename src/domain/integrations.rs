@@ -3,6 +3,7 @@ use crate::controls::{Control, FirmwareCommand};
 pub const HOME_ASSISTANT_PORT: u16 = 9171;
 pub const MCP_PORT: u16 = 9172;
 pub const MAX_MCP_TOKENS: usize = 32;
+pub const MAX_HOME_ASSISTANTS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Permissions {
@@ -89,7 +90,7 @@ impl Permissions {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct McpConnection {
+pub struct ClientConnection {
     pub id: String,
     pub name: String,
     pub permissions: Permissions,
@@ -121,11 +122,12 @@ pub struct IntegrationSettings {
     pub home_assistant_enabled: bool,
     pub home_assistant_port: u16,
     pub home_assistant_permissions: Permissions,
+    pub home_assistant_connections: Vec<ClientConnection>,
     pub mcp_enabled: bool,
     pub mcp_port: u16,
     pub mcp_lan: bool,
     pub mcp_authentication: McpAuthentication,
-    pub mcp_connections: Vec<McpConnection>,
+    pub mcp_connections: Vec<ClientConnection>,
 }
 
 impl Default for IntegrationSettings {
@@ -134,6 +136,7 @@ impl Default for IntegrationSettings {
             home_assistant_enabled: false,
             home_assistant_port: HOME_ASSISTANT_PORT,
             home_assistant_permissions: Permissions::DEFAULT_CONNECTION,
+            home_assistant_connections: Vec::new(),
             mcp_enabled: false,
             mcp_port: MCP_PORT,
             mcp_lan: false,
@@ -148,12 +151,14 @@ pub enum Change {
     EnableHomeAssistant(bool),
     HomeAssistantPort(u16),
     HomeAssistantPermissions(Permissions),
+    EditHomeAssistantConnection(ClientConnection),
+    DeleteHomeAssistantConnection(String),
     EnableMcp(bool),
     McpPort(u16),
     McpLan(bool),
     McpAnonymous(bool),
     CreateMcpConnection(String),
-    EditMcpConnection(McpConnection),
+    EditMcpConnection(ClientConnection),
     RotateMcpConnection(String),
     DeleteMcpConnection(String),
 }

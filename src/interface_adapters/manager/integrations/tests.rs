@@ -7,6 +7,7 @@ fn admin_state() -> AdminState {
         settings: domain::integrations::IntegrationSettings::default(),
         addresses: Vec::new(),
         home_assistant_ready: true,
+        home_assistant_activity: std::collections::BTreeMap::new(),
         mcp_ready: true,
         mcp_authority: None,
     }
@@ -145,6 +146,7 @@ fn minimizing_does_not_detach_home_assistant_permission_acknowledgement() {
     let scope = RequestScope::Dialog(Section::HomeAssistant);
     let values = admin_state().settings.home_assistant_permissions;
     ui.dialog = Some(Dialog::Permissions(PermissionEdit {
+        section: Section::HomeAssistant,
         connection: None,
         values,
     }));
@@ -191,4 +193,25 @@ fn offline_draft_does_not_wait_for_a_discarded_command() {
     ui.receive();
     send_port(&mut ui, &mut jobs);
     assert!(ui.request_error(scope).is_none());
+}
+
+#[test]
+fn paired_home_dismisses_the_used_code_and_opens_its_own_settings() {
+    let (mut ui, _, events) = fixture(Section::HomeAssistant);
+    ui.dialog = Some(Dialog::Pairing(Some("fixture".into())));
+    let mut current = admin_state();
+    current.settings.home_assistant_connections = vec![ClientConnection {
+        name: "Home".into(),
+        id: "1".repeat(32),
+        permissions: Permissions::DEFAULT_CONNECTION,
+    }];
+    events.send(Event::Updated(current)).unwrap();
+    ui.receive();
+    assert!(ui.dialog.is_none());
+    assert!(ui.open_preview(Section::HomeAssistant, Preview::Permissions));
+    let Some(Dialog::Permissions(edit)) = ui.dialog else {
+        panic!()
+    };
+    assert!(edit.section == Section::HomeAssistant);
+    assert_eq!(edit.connection.unwrap().name, "Home");
 }

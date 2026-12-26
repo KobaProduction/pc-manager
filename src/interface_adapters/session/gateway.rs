@@ -22,7 +22,7 @@ use interprocess_communication::{
     preference_server::PreferencePublication,
 };
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::device_identity::Device;
 use crate::integration_command::{IntegrationMutation, IntegrationUpdate};
@@ -45,7 +45,7 @@ pub struct Gateway {
     pub devices: watch::Receiver<DeviceSnapshot>,
     pub preferences: watch::Receiver<PreferencePublication>,
     pub nfc: Option<watch::Receiver<Option<bool>>>,
-    pub connected: Arc<Semaphore>,
+    pub homes: super::presence::Homes,
     pub links: watch::Receiver<Vec<Link>>,
     epoch: String,
     commands: mpsc::Sender<ControlJob>,
@@ -116,14 +116,14 @@ impl Gateway {
             devices: setup.devices,
             preferences: setup.preferences,
             nfc: setup.nfc,
-            connected: Arc::new(Semaphore::new(8)),
+            homes: super::presence::Homes::default(),
             links: setup.links,
             epoch: crate::entropy::credential()?,
             commands: setup.commands,
             updates: setup.updates,
             invalidate: setup.invalidate,
             pairing: Arc::default(),
-            requests: Arc::new(Requests::default()),
+            requests: Arc::default(),
         })
     }
 
@@ -247,7 +247,7 @@ impl Gateway {
         let settings = self.settings.borrow();
         self.requests.retain_credentials(
             |digest| {
-                settings.home_assistant.token_digest == digest
+                settings.home_assistant.accesses(digest).is_some()
                     || settings.mcp.accesses(digest).is_some()
             },
             |reply| {
@@ -318,6 +318,11 @@ impl Gateway {
     }
 
     pub fn issue_pairing_code(&self) -> Result<String, &'static str> {
+        if self.settings.borrow().home_assistant.tokens.len()
+            >= domain::integrations::MAX_HOME_ASSISTANTS
+        {
+            return Err("home-limit");
+        }
         if !self.settings.borrow().home_assistant.enabled {
             return Err("pairing-closed");
         }
@@ -375,13 +380,13 @@ fn home_assistant_access(
     digest: &str,
     peer: Peer,
 ) -> Result<Permissions, HomeAssistantAuthError> {
-    if !settings.enabled || !settings.permissions.read || settings.port != peer.local.port() {
+    if !settings.enabled || settings.port != peer.local.port() {
         return Err(HomeAssistantAuthError::Unavailable);
     }
-    if digest.is_empty() || !config::equal_digest(&settings.token_digest, digest) {
-        return Err(HomeAssistantAuthError::InvalidCredential);
-    }
-    Ok(settings.permissions)
+    settings
+        .accesses(digest)
+        .filter(|grant| grant.read)
+        .ok_or(HomeAssistantAuthError::InvalidCredential)
 }
 
 fn expired(reply: &Replies) -> bool {

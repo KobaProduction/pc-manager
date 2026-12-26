@@ -258,7 +258,11 @@ impl ::application::session::integration_changes::IntegrationSettingsRepository 
         self.integrations()
     }
 
-    fn persist_integration_settings(&mut self, settings: &Settings) -> std::io::Result<()> {
+    async fn commit_integrations(&mut self, settings: &Settings) -> Result<(), &'static str> {
+        self.persist_integrations(settings).await
+    }
+
+    fn stage_activity(&mut self, settings: &Settings) -> std::io::Result<()> {
         self.save_integrations(settings)
     }
 }
@@ -294,7 +298,7 @@ impl ::application::session::preference_changes::PreferenceRepository for Store 
 }
 
 impl Store {
-    pub async fn persist_pairing(&mut self, settings: &Settings) -> Result<(), &'static str> {
+    pub async fn persist_integrations(&mut self, settings: &Settings) -> Result<(), &'static str> {
         let (staged, bytes) = self
             .stage_integrations(settings)
             .map_err(|_| "save-failed")?;
@@ -315,8 +319,10 @@ impl ::application::session::pairing::PairingRepository for Store {
 
     async fn persist_digest(&mut self, digest: String) -> Result<(), &'static str> {
         let mut settings = self.integrations();
-        settings.home_assistant.token_digest = digest;
-        self.persist_pairing(&settings).await
+        settings
+            .home_assistant
+            .add_home(digest, &crate::entropy::OsEntropy)?;
+        self.persist_integrations(&settings).await
     }
 }
 

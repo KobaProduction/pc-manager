@@ -1,6 +1,11 @@
 use super::Locale;
 const MESSAGES: &[(&str, &str, &str)] = &[
     (
+        "home-limit",
+        "Connection limit reached. Revoke a connection first.",
+        "Достигнут лимит подключений. Отзовите одно из них.",
+    ),
+    (
         "invalid-port",
         "Enter a port between 1024 and 65535.",
         "Укажите порт от 1024 до 65535.",

@@ -174,7 +174,10 @@ impl<R: ::application::session::authority_repository::AuthorityRepository> Autho
             return;
         }
         let result = match update.mutation {
-            IntegrationMutation::Change(change) => self.apply_integration_change(change),
+            IntegrationMutation::Change(change) => self.apply_integration_change(change).await,
+            IntegrationMutation::HomeAssistantConnected { id, at, source } => {
+                self.record_home_connection(&id, at, source)
+            }
             IntegrationMutation::HomeAssistantToken {
                 digest,
                 gate,
@@ -187,14 +190,32 @@ impl<R: ::application::session::authority_repository::AuthorityRepository> Autho
         let _ = update.completed.send(result);
     }
 
-    fn apply_integration_change(&mut self, change: Change) -> Result<Option<String>, &'static str> {
+    fn record_home_connection(
+        &mut self,
+        id: &str,
+        at: u64,
+        source: String,
+    ) -> Result<Option<String>, &'static str> {
+        use application::session::integration_changes::record_home_connection;
+        if let Some(settings) = record_home_connection(&mut self.store, id, at, source)? {
+            self.publish_integrations(settings);
+        }
+        Ok(None)
+    }
+
+    async fn apply_integration_change(
+        &mut self,
+        change: Change,
+    ) -> Result<Option<String>, &'static str> {
+        self.drain_before_commit().await;
         let (settings, issued) =
             ::application::session::integration_changes::ApplyIntegrationChange::execute(
                 &mut self.store,
                 change,
                 &crate::entropy::OsEntropy,
-            )?;
-        self.publish_integrations(settings);
+            )
+            .await?;
+        self.publish_committed(settings);
         Ok(issued)
     }
 
@@ -206,21 +227,24 @@ impl<R: ::application::session::authority_repository::AuthorityRepository> Autho
         reply: &oneshot::Sender<Result<Option<String>, &'static str>>,
     ) -> Result<(), &'static str> {
         // An older queued write must never overwrite the newly issued credential.
-        self.drain_before_pairing().await;
+        self.drain_before_commit().await;
         ::application::session::pairing::CommitPairing::execute(
             &mut self.store,
             digest,
             !reply.is_closed() && gate.ticket() == Some(ticket),
         )
         .await?;
-        let settings = self.store.integrations();
-        self.publish_integrations(settings);
-        self.save_policy.started();
-        self.complete_save(self.store.snapshot().revision, &Ok(()));
+        self.publish_committed(self.store.integrations());
         Ok(())
     }
 
-    async fn drain_before_pairing(&mut self) {
+    fn publish_committed(&mut self, settings: Settings) {
+        self.publish_integrations(settings);
+        self.save_policy.started();
+        self.complete_save(self.store.snapshot().revision, &Ok(()));
+    }
+
+    async fn drain_before_commit(&mut self) {
         if let Some(task) = self.saving.take() {
             match task.await {
                 Ok((revision, saved)) => self.complete_save(revision, &saved),

@@ -25,6 +25,8 @@ spec.loader.exec_module(HACS)
 async def admin(endpoint, identity, op):
     reader, writer = await asyncio.open_unix_connection(endpoint)
     request = {'schema': 1, 'version': identity['version'], 'build': identity['build'], 'op': op}
+    if isinstance(op, dict):
+        request.update(op='change', value=op)
     writer.write(json.dumps(request).encode() + b'\n')
     await writer.drain()
     reply = json.loads(await reader.readline())
@@ -101,8 +103,14 @@ async def check(base, binaries):
                 client = HACS.LaptopClient(session, HOST, '', current_tls)
                 device, token = await client.pair(current)
                 assert device.device_id
+                await expect_denied(current, current_tls)
+                another, fingerprint = key(await request(endpoint, identity, 'pairingCode'))
+                new_home = HACS.LaptopClient(session, HOST, '', fingerprint)
+                _, other = await new_home.pair(another, device.device_id)
+                assert token != other
                 saved = json.loads(settings.read_text(encoding='utf-8'))
-                assert saved['ui']['homeAssistant']['token_digest'] == sha256(token.encode()).hexdigest()
+                digests = {item['digest'] for item in saved['ui']['homeAssistant']['tokens']}
+                assert digests == {sha256(raw.encode()).hexdigest() for raw in (token, other)}
                 process.kill()
                 await process.wait()
             second.close()
@@ -112,10 +120,17 @@ async def check(base, binaries):
             async with ClientSession() as session:
                 client = HACS.LaptopClient(session, HOST, token, current_tls)
                 await client.connect(device.device_id)
+                guest = HACS.LaptopClient(session, HOST, other, current_tls)
+                guest.instance = HACS.instance_label(
+                    'Workshop', 'https://user:example@workshop.example:8123/path?key=hidden'
+                )
+                await guest.connect(device.device_id)
+                await verify_independent_access(endpoint, identity, guest, settings)
+                assert client.snapshot.access['allow_lock']
                 async with asyncio.timeout(12):
                     await expect_observations(client)
                 await client.disconnect()
-            print('HACS confirmed durable access, reuse after a forced restart, and current observations.')
+            print('HACS confirmed two durable pairings, independent grants, revocation and live telemetry.')
         finally:
             second.close()
     finally:
@@ -126,6 +141,53 @@ async def check(base, binaries):
             except TimeoutError:
                 process.kill()
                 await process.wait()
+
+
+async def verify_independent_access(endpoint, identity, guest, settings):
+    async with asyncio.timeout(5):
+        while True:
+            state = (await request(endpoint, identity, 'read'))['state']
+            homes = state['settings']['homeAssistantConnections']
+            status = state['homeAssistantActivity']
+            if len(homes) == 2 and all(status[row['id']]['connected'] and status[row['id']]['lastConnected'] for row in homes):
+                break
+            await asyncio.sleep(.05)
+    assert homes[0]['name'] == '127.0.0.1'
+    assert homes[1]['name'] == 'Workshop · workshop.example'
+    home = homes[1]
+    home['name'] = 'Guest house'
+    home['permissions']['lock'] = False
+    update = asyncio.Event()
+
+    def lock_disabled():
+        if guest.snapshot is not None and not guest.snapshot.access['allow_lock']:
+            update.set()
+
+    guest.on_change = lock_disabled
+    stream = asyncio.create_task(guest.listen())
+    try:
+        edit = await request(endpoint, identity, {'editHomeAssistantConnection': home})
+        assert edit['error'] is None
+        await asyncio.wait_for(update.wait(), 5)
+        deleted = await request(endpoint, identity, {'deleteHomeAssistantConnection': home['id']})
+        assert deleted['state']['settings']['homeAssistantConnections'] == homes[:1]
+        saved = json.loads(settings.read_text(encoding='utf-8'))
+        assert [row['id'] for row in saved['ui']['homeAssistant']['tokens']] == [homes[0]['id']]
+        try:
+            await asyncio.wait_for(stream, 5)
+        except HACS.ConnectionFailed:
+            pass
+        else:
+            raise AssertionError('Revoked stream did not disconnect')
+    finally:
+        stream.cancel()
+        await asyncio.gather(stream, return_exceptions=True)
+        await guest.disconnect()
+    try:
+        await guest.connect()
+    except HACS.AuthenticationFailed:
+        return
+    raise AssertionError('Revoked home reconnected')
 
 
 async def expect_observations(client):

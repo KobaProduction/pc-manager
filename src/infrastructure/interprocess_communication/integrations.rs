@@ -2,7 +2,7 @@ use std::io;
 
 use domain::{
     BuildIdentity,
-    integrations::{Change, IntegrationSettings, McpAuthentication, McpConnection, Permissions},
+    integrations::{Change, ClientConnection, IntegrationSettings, McpAuthentication, Permissions},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +14,14 @@ use crate::{
     wire::{FrameCodec, WireIdentity, invalid},
 };
 
-const LIMIT: usize = 32_768;
+const LIMIT: usize = 65_536;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeActivity {
+    pub connected: bool,
+    pub last_connected: Option<u64>,
+}
 
 #[derive(Clone)]
 pub struct IntegrationClient {
@@ -27,6 +34,7 @@ pub struct AdminState {
     pub settings: IntegrationSettings,
     pub addresses: Vec<String>,
     pub home_assistant_ready: bool,
+    pub home_assistant_activity: std::collections::BTreeMap<String, HomeActivity>,
     pub mcp_ready: bool,
     pub mcp_authority: Option<String>,
 }
@@ -184,12 +192,14 @@ enum WireChange {
     EnableHomeAssistant(bool),
     HomeAssistantPort(u16),
     HomeAssistantPermissions(#[serde(with = "WirePermissions")] Permissions),
+    EditHomeAssistantConnection(#[serde(with = "WireConnection")] ClientConnection),
+    DeleteHomeAssistantConnection(String),
     EnableMcp(bool),
     McpPort(u16),
     McpLan(bool),
     McpAnonymous(bool),
     CreateMcpConnection(String),
-    EditMcpConnection(#[serde(with = "WireConnection")] McpConnection),
+    EditMcpConnection(#[serde(with = "WireConnection")] ClientConnection),
     RotateMcpConnection(String),
     DeleteMcpConnection(String),
 }
@@ -210,6 +220,7 @@ struct WireState {
     settings: IntegrationSettings,
     addresses: Vec<String>,
     home_assistant_ready: bool,
+    home_assistant_activity: std::collections::BTreeMap<String, HomeActivity>,
     mcp_ready: bool,
     mcp_authority: Option<String>,
 }
@@ -221,13 +232,15 @@ struct WireSettings {
     home_assistant_port: u16,
     #[serde(with = "WirePermissions")]
     home_assistant_permissions: Permissions,
+    #[serde(with = "connections")]
+    home_assistant_connections: Vec<ClientConnection>,
     mcp_enabled: bool,
     mcp_port: u16,
     mcp_lan: bool,
     #[serde(rename = "mcpAnonymous", with = "authentication")]
     mcp_authentication: McpAuthentication,
     #[serde(with = "connections")]
-    mcp_connections: Vec<McpConnection>,
+    mcp_connections: Vec<ClientConnection>,
 }
 
 mod authentication {
@@ -250,16 +263,16 @@ mod authentication {
 }
 
 mod connections {
-    use super::{Deserialize, McpConnection, Serialize, WireConnection};
+    use super::{ClientConnection, Deserialize, Serialize, WireConnection};
 
     #[derive(Serialize, Deserialize)]
     #[serde(transparent)]
-    struct Connection(#[serde(with = "WireConnection")] McpConnection);
+    struct Connection(#[serde(with = "WireConnection")] ClientConnection);
 
     /// # Errors
     /// Propagates serializer errors.
     pub fn serialize<S: serde::Serializer>(
-        connections: &[McpConnection],
+        connections: &[ClientConnection],
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         connections
@@ -274,14 +287,14 @@ mod connections {
     /// Rejects malformed integration data.
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Vec<McpConnection>, D::Error> {
+    ) -> Result<Vec<ClientConnection>, D::Error> {
         Vec::<Connection>::deserialize(deserializer)
             .map(|items| items.into_iter().map(|item| item.0).collect())
     }
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "McpConnection")]
+#[serde(remote = "ClientConnection")]
 struct WireConnection {
     id: String,
     name: String,

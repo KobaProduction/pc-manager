@@ -1,6 +1,6 @@
 use super::{DialogAction, DialogControls, Locale, error_label};
-use crate::integrations::{PermissionEdit, TokenAction, authentication};
-use domain::integrations::{Change, DevicePermission, McpConnection};
+use crate::integrations::{PermissionEdit, Section, TokenAction, authentication};
+use domain::integrations::{Change, ClientConnection, DevicePermission};
 use eframe::egui::{self, Ui};
 
 pub(super) fn permissions(
@@ -9,7 +9,13 @@ pub(super) fn permissions(
     edit: &mut PermissionEdit,
     controls: DialogControls<'_>,
 ) -> DialogAction {
-    ui.heading(locale.text("Permissions", "Разрешения"));
+    ui.heading(match (edit.section, edit.connection.is_some()) {
+        (Section::HomeAssistant, true) => {
+            locale.text("Connection settings", "Настройки подключения")
+        }
+        (Section::HomeAssistant, false) => locale.text("Default permissions", "Права по умолчанию"),
+        _ => locale.text("Client settings", "Настройки клиента"),
+    });
     let reserved = if controls.error.is_some() {
         190.0
     } else {
@@ -28,7 +34,12 @@ fn permission_change(edit: &mut PermissionEdit) -> (Change, bool) {
         Some(connection) => {
             connection.permissions = edit.values;
             (
-                Change::EditMcpConnection(connection.clone()),
+                match edit.section {
+                    Section::HomeAssistant => {
+                        Change::EditHomeAssistantConnection(connection.clone())
+                    }
+                    Section::Mcp => Change::EditMcpConnection(connection.clone()),
+                },
                 valid_connection_name(&connection.name),
             )
         }
@@ -77,21 +88,32 @@ const HOME_ASSISTANT: &[PermissionLabel] = &[
     ),
 ];
 fn permission_fields(ui: &mut Ui, locale: Locale, edit: &mut PermissionEdit) {
+    ui.spacing_mut().item_spacing.y = 5.0;
+    client_identity(ui, locale, edit);
+    device_permissions(ui, locale, edit);
+    session_permissions(ui, locale, edit);
+}
+fn client_identity(ui: &mut Ui, locale: Locale, edit: &mut PermissionEdit) {
     if let Some(connection) = &mut edit.connection {
         connection_name(ui, locale, &mut connection.name);
         if !valid_connection_name(&connection.name) {
             error_label(ui, invalid_connection_name(locale));
         }
+    } else {
+        ui.weak(locale.text(
+            "Only applies to future pairings.",
+            "Только для будущих подключений.",
+        ));
+    }
+    if edit.section == Section::Mcp {
         ui.checkbox(
             &mut edit.values.read,
             locale.text("Read device state", "Читать состояние устройства"),
         );
     }
-    device_permissions(ui, locale, edit);
-    session_permissions(ui, locale, edit);
 }
 fn device_permissions(ui: &mut Ui, locale: Locale, edit: &mut PermissionEdit) {
-    let extra = if edit.connection.is_none() {
+    let extra = if edit.section == Section::HomeAssistant {
         HOME_ASSISTANT
     } else {
         &[]
@@ -177,22 +199,28 @@ pub(super) fn confirm_authentication(
 pub(super) fn change_token(
     ui: &mut Ui,
     locale: Locale,
-    connection: &McpConnection,
+    connection: &ClientConnection,
     action: TokenAction,
     controls: DialogControls<'_>,
 ) -> DialogAction {
     let (heading, button, change) = token_change(locale, connection, action);
     ui.heading(heading);
     ui.label(&connection.name);
-    ui.label(locale.text(
-        "The current token will stop working.",
-        "Текущий токен перестанет работать.",
-    ));
+    ui.label(match action {
+        TokenAction::Revoke(Section::HomeAssistant) => locale.text(
+            "Other connections will keep their access.",
+            "Остальные подключения продолжат работать.",
+        ),
+        _ => locale.text(
+            "The current token will stop working.",
+            "Текущий токен перестанет работать.",
+        ),
+    });
     controls.confirm(ui, button, change, true)
 }
 fn token_change(
     locale: Locale,
-    connection: &McpConnection,
+    connection: &ClientConnection,
     action: TokenAction,
 ) -> (&'static str, &'static str, Change) {
     match action {
@@ -201,7 +229,12 @@ fn token_change(
             locale.text("Replace token", "Заменить токен"),
             Change::RotateMcpConnection(connection.id.clone()),
         ),
-        TokenAction::Revoke => (
+        TokenAction::Revoke(Section::HomeAssistant) => (
+            locale.text("Revoke this connection?", "Отозвать подключение?"),
+            locale.text("Revoke", "Отозвать"),
+            Change::DeleteHomeAssistantConnection(connection.id.clone()),
+        ),
+        TokenAction::Revoke(Section::Mcp) => (
             locale.text("Revoke this connection?", "Отозвать подключение?"),
             locale.text("Revoke", "Отозвать"),
             Change::DeleteMcpConnection(connection.id.clone()),

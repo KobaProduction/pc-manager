@@ -1,7 +1,7 @@
 use super::fields::{PortAction, authentication_label, edit_port, integration_row};
 use super::{
-    AdminState, Change, Dialog, Integrations, Locale, McpConnection, PermissionEdit, RequestScope,
-    Section, TokenAction, Work, authentication, lock_pending, progress_slot,
+    AdminState, Change, ClientConnection, Dialog, Integrations, Locale, PermissionEdit,
+    RequestScope, Section, TokenAction, Work, authentication, lock_pending, progress_slot,
 };
 use crate::presentation::{device_card, page_header};
 use eframe::egui::{self, Ui};
@@ -23,10 +23,6 @@ impl Section {
     }
 }
 
-fn permissions_clicked(ui: &mut Ui, locale: Locale) -> bool {
-    ui.button(locale.text("Permissions", "Разрешения"))
-        .clicked()
-}
 impl Integrations {
     fn session_status(&self, ui: &mut Ui, locale: Locale) {
         ui.label(if self.disconnected {
@@ -118,23 +114,29 @@ impl Integrations {
     }
 
     fn home_assistant(&mut self, ui: &mut Ui, locale: Locale, state: &AdminState) {
-        let settings = &state.settings;
+        ui.separator();
+        ui.strong(locale.text("Connections", "Подключения"));
+        for home in &state.settings.home_assistant_connections {
+            self.connection_row(ui, locale, home, Section::HomeAssistant);
+        }
         pairing_hint(ui, locale, state.home_assistant_ready);
-        ui.horizontal_wrapped(|ui| {
-            if permissions_clicked(ui, locale) {
-                self.dialog = Some(Dialog::Permissions(PermissionEdit {
-                    connection: None,
-                    values: settings.home_assistant_permissions,
-                }));
-            }
-            let pairing = egui::Button::new(locale.text("Pairing code", "Код подключения"));
-            if ui
-                .add_enabled(state.home_assistant_ready, pairing)
-                .clicked()
-            {
-                self.dialog = Some(Dialog::Pairing(None));
-            }
-        });
+        ui.horizontal_wrapped(|ui| self.add_home_actions(ui, locale, state));
+    }
+
+    fn add_home_actions(&mut self, ui: &mut Ui, locale: Locale, state: &AdminState) {
+        let pairing = egui::Button::new(locale.text("Add connection", "Добавить подключение"));
+        let ready = state.home_assistant_ready;
+        if ui.add_enabled(ready, pairing).clicked() {
+            self.dialog = Some(Dialog::Pairing(None));
+        }
+        let label = locale.text("Default permissions", "Права по умолчанию");
+        if ui.button(label).clicked() {
+            self.dialog = Some(Dialog::Permissions(PermissionEdit {
+                section: Section::HomeAssistant,
+                connection: None,
+                values: state.settings.home_assistant_permissions,
+            }));
+        }
     }
 
     fn mcp(&mut self, ui: &mut Ui, locale: Locale, state: &AdminState) {
@@ -194,11 +196,11 @@ impl Integrations {
         });
     }
 
-    fn clients(&mut self, ui: &mut Ui, locale: Locale, connections: &[McpConnection]) {
+    fn clients(&mut self, ui: &mut Ui, locale: Locale, connections: &[ClientConnection]) {
         ui.separator();
         ui.strong(locale.text("Client connections", "Подключения клиентов"));
         for connection in connections {
-            self.connection_row(ui, locale, connection);
+            self.connection_row(ui, locale, connection, Section::Mcp);
         }
         if ui
             .button(locale.text("Create connection", "Создать подключение"))
@@ -208,25 +210,97 @@ impl Integrations {
         }
     }
 
-    fn connection_row(&mut self, ui: &mut Ui, locale: Locale, connection: &McpConnection) {
-        ui.add(egui::Label::new(egui::RichText::new(&connection.name).strong()).wrap());
-        ui.horizontal_wrapped(|ui| {
-            if permissions_clicked(ui, locale) {
-                self.dialog = Some(Dialog::permissions(connection));
-            }
-            for (name, action) in [
-                (
-                    locale.text("Replace token", "Заменить токен"),
-                    TokenAction::Rotate,
-                ),
-                (locale.text("Revoke", "Отозвать"), TokenAction::Revoke),
-            ] {
-                if ui.button(name).clicked() {
-                    self.dialog = Some(Dialog::ChangeToken(connection.clone(), action));
+    fn connection_row(
+        &mut self,
+        ui: &mut Ui,
+        locale: Locale,
+        connection: &ClientConnection,
+        section: Section,
+    ) {
+        ui.push_id((section.label(), &connection.id), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&connection.name);
+                if section == Section::HomeAssistant
+                    && let Some(activity) = self
+                        .state
+                        .as_ref()
+                        .and_then(|state| state.home_assistant_activity.get(&connection.id))
+                {
+                    home_status(ui, locale, activity);
                 }
-            }
+            });
+            ui.horizontal_wrapped(|ui| self.client_actions(ui, locale, connection, section));
+            ui.separator();
         });
-        ui.separator();
+    }
+
+    fn client_actions(
+        &mut self,
+        ui: &mut Ui,
+        locale: Locale,
+        connection: &ClientConnection,
+        section: Section,
+    ) {
+        if ui.button(locale.text("Configure", "Настроить")).clicked() {
+            self.dialog = Some(Dialog::permissions(connection, section));
+        }
+        if section == Section::Mcp
+            && ui
+                .button(locale.text("Replace token", "Заменить токен"))
+                .clicked()
+        {
+            self.dialog = Some(Dialog::ChangeToken(connection.clone(), TokenAction::Rotate));
+        }
+        if ui.button(locale.text("Revoke", "Отозвать")).clicked() {
+            self.dialog = Some(Dialog::ChangeToken(
+                connection.clone(),
+                TokenAction::Revoke(section),
+            ));
+        }
+    }
+}
+
+fn connection_status(ui: &mut Ui, locale: Locale, online: bool) {
+    let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+    let color = match (online, ui.visuals().dark_mode) {
+        (true, true) => egui::Color32::from_rgb(89, 205, 159),
+        (true, false) => egui::Color32::from_rgb(12, 118, 83),
+        (false, _) => ui.visuals().weak_text_color(),
+    };
+    ui.painter().circle_filled(dot.center(), 3.5, color);
+    ui.label(if online {
+        locale.text("Online", "На связи")
+    } else {
+        locale.text("Offline", "Нет связи")
+    });
+}
+
+fn home_status(
+    ui: &mut Ui,
+    locale: Locale,
+    activity: &interprocess_communication::integrations::HomeActivity,
+) {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    connection_status(ui, locale, activity.connected);
+    if let Some(at) = activity.last_connected {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let age = now.saturating_sub(at);
+        let caption = locale.text("Connected", "Подключение");
+        ui.weak(format!("{caption} · {}", elapsed_label(locale, age)));
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs(60 - age % 60));
+    }
+}
+
+fn elapsed_label(locale: Locale, seconds: u64) -> String {
+    match seconds {
+        0..60 => locale.text("just now", "только что").into(),
+        60..3600 => format!("{} {}", seconds / 60, locale.text("min ago", "мин назад")),
+        3600..86400 => format!("{} {}", seconds / 3600, locale.text("h ago", "ч назад")),
+        _ => format!("{} {}", seconds / 86400, locale.text("d ago", "дн. назад")),
     }
 }
 

@@ -155,9 +155,29 @@ async def _frame(socket: ClientWebSocketResponse, *, pairing: bool = False) -> d
     return frame
 
 
-async def _subscribe(socket: ClientWebSocketResponse) -> Snapshot:
+def instance_label(name: str, *urls: str | None) -> str:
+    """Only share the instance name and hostname, never URL credentials or paths."""
+    location = " ".join(name.split())
+    for url in urls:
+        if not url:
+            continue
+        try:
+            endpoint_url = URL(url)
+            host = endpoint_url.host
+        except (ValueError, UnicodeError):
+            continue
+        if host and endpoint_url.scheme in {"http", "https"}:
+            label = f"{location} · {host}" if location and location != host else host
+            return label if len(label.encode()) <= 256 else host
+    return location if len(location.encode()) <= 256 else ""
+
+
+async def _subscribe(socket: ClientWebSocketResponse, instance: str) -> Snapshot:
     request_id = uuid4().hex
-    await socket.send_json({"type": "subscribe", "id": request_id})
+    request = {"type": "subscribe", "id": request_id}
+    if instance:
+        request["instance"] = instance
+    await socket.send_json(request)
     reply = await _frame(socket)
     if reply.get("id") != request_id or reply.get("type") != "state":
         raise InvalidProtocol("Missing initial state")
@@ -202,6 +222,7 @@ class LaptopClient:
         self._queued_preset: asyncio.Future[str] | None = None
         self.identity: Identity | None = None
         self.snapshot: Snapshot | None = None
+        self.instance: str = ""
         self.on_change: Callable[[], None] = lambda: None
 
     async def connect(self, expected_id: str | None = None) -> None:
@@ -255,7 +276,8 @@ class LaptopClient:
         if frame.get("type") in ("auth_error", "auth_denied"):
             raise AuthenticationFailed("Laptop rejected the saved credential")
         identity = _identity(frame, "auth_ok", expected_id)
-        snapshot = await _subscribe(socket)
+        label = self.instance if frame.get("accepts_instance") is True else ""
+        snapshot = await _subscribe(socket, label)
         self.identity = identity
         self.snapshot = snapshot
         self.on_change()

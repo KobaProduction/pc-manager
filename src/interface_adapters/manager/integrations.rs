@@ -1,6 +1,6 @@
 use crate::integration_worker::{self, Connection, Event, Work};
 use crate::presentation::{Locale, dialog};
-use domain::integrations::{Change, McpConnection, Permissions};
+use domain::integrations::{Change, ClientConnection, Permissions};
 use eframe::egui::{self, Context, Ui};
 use feedback::admin_error;
 use interprocess_communication::integrations::{AdminReply, AdminState, IntegrationClient};
@@ -68,23 +68,34 @@ enum Dialog {
     Permissions(PermissionEdit),
     Create(String),
     ConfirmMode(bool),
-    ChangeToken(McpConnection, TokenAction),
+    ChangeToken(ClientConnection, TokenAction),
 }
 
 #[derive(Clone, Copy)]
 enum TokenAction {
     Rotate,
-    Revoke,
+    Revoke(Section),
 }
 
 struct PermissionEdit {
-    connection: Option<McpConnection>,
+    section: Section,
+    connection: Option<ClientConnection>,
     values: Permissions,
 }
 
+impl Section {
+    fn clients(self, state: &AdminState) -> &[ClientConnection] {
+        match self {
+            Self::HomeAssistant => &state.settings.home_assistant_connections,
+            Self::Mcp => &state.settings.mcp_connections,
+        }
+    }
+}
+
 impl Dialog {
-    fn permissions(connection: &McpConnection) -> Self {
+    fn permissions(connection: &ClientConnection, section: Section) -> Self {
         Self::Permissions(PermissionEdit {
+            section,
             connection: Some(connection.clone()),
             values: connection.permissions,
         })
@@ -156,10 +167,11 @@ impl Integrations {
             Preview::Addresses => Dialog::Addresses(section),
             Preview::Pairing => Dialog::Pairing(None),
             Preview::Permissions => {
-                let Some(connection) = state.settings.mcp_connections.first() else {
+                let clients = section.clients(state);
+                let Some(connection) = clients.first() else {
                     return false;
                 };
-                Dialog::permissions(connection)
+                Dialog::permissions(connection, section)
             }
         });
         true
@@ -169,6 +181,14 @@ impl Integrations {
         while let Ok(event) = self.link.events.try_recv() {
             match event {
                 Event::Updated(state) => {
+                    if matches!(self.dialog, Some(Dialog::Pairing(Some(_))))
+                        && self.state.as_ref().is_some_and(|previous| {
+                            previous.settings.home_assistant_connections.len()
+                                < state.settings.home_assistant_connections.len()
+                        })
+                    {
+                        self.dialog = None;
+                    }
                     self.state = Some(state);
                     self.disconnected = false;
                 }

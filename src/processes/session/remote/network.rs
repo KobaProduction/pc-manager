@@ -47,26 +47,28 @@ struct ActiveMcp {
 }
 
 pub(super) async fn run(
-    gateway: Gateway,
+    mut gateway: Gateway,
     public: watch::Sender<Arc<AdminState>>,
     links: watch::Sender<Vec<interfaces::Link>>,
     directory: PathBuf,
 ) -> io::Result<()> {
-    let mut config = gateway.settings.clone();
+    let mut activity = gateway.homes.subscribe();
     let mut schedule = interval(Duration::from_secs(10));
     schedule.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut endpoints = Endpoints::default();
     loop {
         tokio::select! {
-            changed = config.changed() => changed.map_err(io::Error::other)?,
+            event = activity.changed() => {
+                event.map_err(io::Error::other)?;
+                let settings = gateway.settings.borrow();
+                publish(&public, endpoints.state(&settings, &links.borrow(), &gateway.homes));
+                continue;
+            },
+            changed = gateway.settings.changed() => changed.map_err(io::Error::other)?,
             _ = schedule.tick() => {}
         }
-        let settings = config.borrow_and_update().clone();
-        let observed = observe_links(&links).await?;
-        endpoints
-            .reconcile(&gateway, &settings, &directory, &observed)
-            .await;
-        publish(&public, endpoints.state(&settings, &observed));
+        let state = endpoints.refresh(&mut gateway, &links, &directory).await?;
+        publish(&public, state);
     }
 }
 
@@ -113,6 +115,19 @@ impl ActiveMcp {
 }
 
 impl Endpoints {
+    async fn refresh(
+        &mut self,
+        gateway: &mut Gateway,
+        links: &watch::Sender<Vec<interfaces::Link>>,
+        directory: &Path,
+    ) -> io::Result<AdminState> {
+        let settings = gateway.settings.borrow_and_update().clone();
+        let observed = observe_links(links).await?;
+        self.reconcile(gateway, &settings, directory, &observed)
+            .await;
+        Ok(self.state(&settings, &observed, &gateway.homes))
+    }
+
     async fn reconcile(
         &mut self,
         gateway: &Gateway,
@@ -125,11 +140,17 @@ impl Endpoints {
         self.mcp(gateway, &settings.mcp, directory, links).await;
     }
 
-    fn state(&self, settings: &Settings, links: &[interfaces::Link]) -> AdminState {
+    fn state(
+        &self,
+        settings: &Settings,
+        links: &[interfaces::Link],
+        homes: &super::presence::Homes,
+    ) -> AdminState {
         let ha = self.home_assistant.as_ref();
         let mcp = self.mcp.as_ref();
         AdminState {
             settings: settings.public(),
+            home_assistant_activity: homes.activity(&settings.home_assistant),
             addresses: links.iter().map(|link| link.ip.to_string()).collect(),
             home_assistant_ready: ha.is_some_and(|active| active.listener.running()),
             mcp_ready: mcp.is_some_and(|active| active.listener.running()),
