@@ -31,7 +31,6 @@ pub fn clear_user_settings(document: &mut Value, snapshot: &PreferenceSnapshot) 
         let (key, _) = interprocess_communication::preference_codec::field(change);
         ui.remove(key);
     }
-    ui.remove("roundedCorners");
     Ok(())
 }
 

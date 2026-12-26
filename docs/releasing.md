@@ -12,8 +12,12 @@ The tracked workflow is .github/workflows/ci.yml. Its presence does not establis
 a passing server pipeline or branch protection. Local builds/installations never
 authorize publication by themselves. Publish or promote only after explicit owner
 authorization and the required local checks; preserve remote branch restrictions.
-An owner-requested publication promotes the same verified source commit to
-release. The workflow creates its immutable tag only after the matrix succeeds.
+Integrate the reviewed change into `main` first. Wait for the push run of Desktop CI
+on `main` to pass on Windows and Linux. For an owner-requested publication, push
+that exact commit to `release` separately. The pre-push hook checks the remote
+`main` tip. Before creating the immutable tag, the release job checks that the
+tip still matches and the latest push run for that commit on `main` succeeded.
+If `main` advanced, promote the newer revision after its checks pass.
 
 ## Version and immutable builds
 
