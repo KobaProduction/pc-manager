@@ -13,13 +13,18 @@ impl Editor<'_> {
         &self,
         ui: &mut Ui,
         devices: Option<&DeviceSnapshot>,
-        controls: Option<&mut crate::controls::Controls>,
+        #[cfg(windows)] controls: Option<&mut crate::controls::Controls>,
     ) {
         self.notification_options(ui);
         if self.snapshot.osd.enabled
             && let Some(devices) = devices
         {
-            self.display(ui, &devices.monitors, controls);
+            self.display(
+                ui,
+                &devices.monitors,
+                #[cfg(windows)]
+                controls,
+            );
         }
     }
     fn notification_options(&self, ui: &mut Ui) {
@@ -47,7 +52,7 @@ impl Editor<'_> {
         &self,
         ui: &mut Ui,
         monitors: &[u8],
-        controls: Option<&mut crate::controls::Controls>,
+        #[cfg(windows)] controls: Option<&mut crate::controls::Controls>,
     ) {
         if !monitors.is_empty() {
             let locale = self.locale;
@@ -62,8 +67,6 @@ impl Editor<'_> {
         if let Some(controls) = controls {
             render_osd_test(ui, self.locale, controls);
         }
-        #[cfg(not(windows))]
-        let _ = controls;
     }
 
     fn position(&self, ui: &mut Ui) {

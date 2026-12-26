@@ -376,11 +376,7 @@ impl eframe::App for Notice {
 mod tests {
     use super::*;
     use reqwest::Url;
-    use std::io::Write;
-    use std::{
-        fs::{File, OpenOptions},
-        path::PathBuf,
-    };
+    use std::{fs::File, path::PathBuf};
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     use crate::update_backend::{download_to, find_update, install};
@@ -470,6 +466,7 @@ mod tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn reject_modified_file(download: &DownloadedInstaller) -> io::Result<()> {
+        use std::{fs::OpenOptions, io::Write};
         OpenOptions::new()
             .append(true)
             .open(&download.file)?

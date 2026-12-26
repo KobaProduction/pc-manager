@@ -46,7 +46,12 @@ impl Manager {
                 snapshot,
             };
             ui.add_enabled_ui(!view.pending, |ui| {
-                editor.show(ui, devices, self.controls.as_mut());
+                editor.show(
+                    ui,
+                    devices,
+                    #[cfg(windows)]
+                    self.controls.as_mut(),
+                );
             });
             self.presets.show(ui, locale, view, observer);
             editor.reset(ui, &mut self.reset_requested, view.pending);
@@ -107,10 +112,15 @@ impl Editor<'_> {
         &self,
         ui: &mut Ui,
         devices: Option<&DeviceSnapshot>,
-        controls: Option<&mut crate::controls::Controls>,
+        #[cfg(windows)] controls: Option<&mut crate::controls::Controls>,
     ) {
         self.appearance(ui);
-        self.notifications(ui, devices, controls);
+        self.notifications(
+            ui,
+            devices,
+            #[cfg(windows)]
+            controls,
+        );
         self.runtime(ui);
         self.tray(ui);
     }

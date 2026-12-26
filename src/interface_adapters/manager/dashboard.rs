@@ -139,14 +139,12 @@ impl Dashboard {
         context.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    #[cfg(windows)]
     fn visibility(&mut self, context: &Context, frame: &eframe::Frame) -> bool {
-        #[cfg(windows)]
         if let Some(popup) = &mut self.popup {
             popup.update(context, frame);
             return popup.is_open();
         }
-        #[cfg(not(windows))]
-        let _ = (context, frame);
         true
     }
 
@@ -239,8 +237,7 @@ impl Dashboard {
         let dimensions = (desired, ui.ctx().pixels_per_point());
         let layout_stable = self.dimensions == Some(dimensions);
         if !layout_stable {
-            self.dimensions = Some(dimensions);
-            self.resize(ui.ctx(), frame, desired);
+            self.resize(ui.ctx(), frame, dimensions);
             ui.ctx().request_repaint();
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -263,10 +260,12 @@ impl Dashboard {
             .or(self.launch.anchor)
     }
 
-    fn resize(&self, context: &Context, frame: &eframe::Frame, height: f32) {
+    fn resize(&mut self, context: &Context, frame: &eframe::Frame, dimensions: (f32, f32)) {
+        self.dimensions = Some(dimensions);
+        let height = dimensions.0;
         #[cfg(windows)]
         if let Some(anchor) = self.anchor() {
-            let scale = f64::from(context.pixels_per_point());
+            let scale = f64::from(dimensions.1);
             let size = dpi::LogicalSize::new(WIDTH, height).to_physical::<i32>(scale);
             crate::dashboard_windows::place(frame, anchor, Some(size.width), Some(size.height));
             return;
@@ -279,7 +278,13 @@ impl Dashboard {
 
 impl eframe::App for Dashboard {
     fn logic(&mut self, context: &Context, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
         let visible = self.visibility(context, frame);
+        #[cfg(not(windows))]
+        let visible = {
+            let _ = (context, frame);
+            true
+        };
         if !visible {
             self.was_focused = false;
         }

@@ -223,7 +223,7 @@ async fn serve(runtime: InstalledRuntime, start_tray: bool) -> io::Result<()> {
     let should_launch = start_tray && store.tray_autostart();
     let resident = Resident::bind(&runtime, store)?;
     let mut tray = if should_launch {
-        spawn_tray(runtime.bin.join("pc-manager-tray"))
+        spawn_tray(&runtime.bin.join("pc-manager-tray"))
     } else {
         None
     };
@@ -234,7 +234,7 @@ async fn serve(runtime: InstalledRuntime, start_tray: bool) -> io::Result<()> {
     result
 }
 
-fn spawn_tray(path: PathBuf) -> Option<tokio::process::Child> {
+fn spawn_tray(path: &std::path::Path) -> Option<tokio::process::Child> {
     match tokio::process::Command::new(path)
         .kill_on_drop(true)
         .spawn()
