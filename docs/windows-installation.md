@@ -15,12 +15,7 @@ vendor/product subfolders below are our product decision.
 | Temporary files | A unique owned subdirectory of the Windows temporary directory | The creating process |
 | Start-menu shortcuts | Common Programs/Koba PC Manager | Elevated installer |
 
-After stopping the previous runtime, setup renames the installing user's profile
-and the machine policy directory to PC Manager within their respective Windows
-data folders. Existing destinations take precedence and are never overwritten.
-A failed handover reverses completed moves before restarting the old service.
-Other Windows accounts retain access to their original profiles. Settings,
-pairing credentials and firmware policy remain separate from the binary payload.
+Settings, pairing credentials and firmware policy live outside the binary payload. Setup only manages the current installation paths.
 
 Typical full roots are C:/Program Files, C:/ProgramData and
 C:/Users/<user>/AppData/Local. They are examples, not paths to hard-code.
@@ -42,7 +37,7 @@ or service-trusted input. The GUI requests validated changes through authorized 
 it does not acquire administrator rights merely to save its own preferences.
 
 Updates replace program files and preserve user/service data. Settings use
-versioned schemas and safe migration. Uninstall must preserve personal settings by
+the current versioned schema. Uninstall must preserve personal settings by
 default; any removal of settings must be an explicit user choice and restricted to
 owned product subdirectories. Do not recursively delete the shared Koba Production root.
 
@@ -53,7 +48,7 @@ The machine host owns the qualified charge/performance command allowlist; the GU
 never acquires administrator rights. TM2309 firmware read/write acceptance succeeded
 under LocalService, so no LocalSystem account is required. Setup provisions the service
 data directory with a protected inheritable ACL for LocalService, SYSTEM and administrators.
-Explicit charge selections persist in charge-policy.v1; charge-write.pending prevents
+Explicit charge selections persist in charge-policy.v2; charge-write.pending prevents
 automatic firmware writes after an interrupted/unconfirmed write, including service restart.
 Updates preserve both files. Missing policy means no automatic change; firmware readback
 is never adopted as user intent. Ordinary GUI clients cannot modify these files directly.
@@ -85,21 +80,12 @@ It uses the built-in Users group, the signing-in user's interactive token and
 LeastPrivilege; it never runs user UI as SYSTEM or with elevation. No logon delay,
 idle/network requirement, battery restriction or execution time limit is configured.
 Parallel task instances permit separate signed-in users; the existing session lease
-prevents duplicates within one user session. Setup checks task registration before
-removing the legacy HKLM Run entry, and reports registration failure as an installation
-error. Uninstall removes the task. This avoids Windows Explorer's discretionary Run
+prevents duplicates within one user session. Task registration failure stops installation. Uninstall removes the task. This avoids Windows Explorer's discretionary Run
 startup delay, but does not guarantee a fixed startup time under arbitrary system load.
 When the tray starts before the notification area is ready, it keeps its event
 window alive and registers the icon when Explorer announces `TaskbarCreated`.
 The installed binaries and Windows registrations use the Koba PC Manager name.
-An upgrade from the earlier Koba PC Manager directory verifies the executable
-inventory, service command and scheduled session path before stopping anything.
-Setup rejects a partial registration or conflicting installations. It parks
-only the verified payload and installer files, then checks the replacement
-before retiring the old service and task. A failed replacement restores the
-previous files and registrations. Existing application-specific Windows
-Firewall rules follow the session executable to its new path. Setup preserves
-their scope and action and restores the original path on rollback.
+The installer replaces the current bin directory and checks the replacement before retiring the previous binaries.
 
 Registration, SCM start/stop and relaunching the exact sign-in command are separate
 acceptance checks from an actual Windows reboot/sign-in. Only mark reboot acceptance

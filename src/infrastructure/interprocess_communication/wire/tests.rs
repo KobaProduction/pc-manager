@@ -37,17 +37,17 @@ fn status_requires_both_builds_even_with_the_same_version() {
     let expected = identity();
     for (frame, health) in [
         (
-            "RMB/1 OK 100 up 22 1.2.11 gexpected 1.2.11 gexpected",
+            "PCM/1 OK 100 up 22 1.2.11 gexpected 1.2.11 gexpected",
             Ready,
         ),
         (
-            "RMB/1 OK 100 up 22 1.2.11 gother 1.2.11 gexpected",
+            "PCM/1 OK 100 up 22 1.2.11 gother 1.2.11 gexpected",
             VersionMismatch,
         ),
-        ("RMB/1 OK 100 up 22 1.2.11 gexpected", VersionMismatch),
-        ("RMB/1 OK 100 down 0 - - 1.2.11 gexpected", CoreUnavailable),
-        ("RMB/1 OK 100 down 0 - - 1.2.11 gother", VersionMismatch),
-        ("RMB/1 OK 100 down 0 - -", VersionMismatch),
+        ("PCM/1 OK 100 up 22 1.2.11 gexpected", VersionMismatch),
+        ("PCM/1 OK 100 down 0 - - 1.2.11 gexpected", CoreUnavailable),
+        ("PCM/1 OK 100 down 0 - - 1.2.11 gother", VersionMismatch),
+        ("PCM/1 OK 100 down 0 - -", VersionMismatch),
     ] {
         assert_eq!(parse_status(frame, &expected).unwrap(), health, "{frame}");
     }
@@ -56,7 +56,7 @@ fn status_requires_both_builds_even_with_the_same_version() {
 #[test]
 fn malformed_status_is_not_a_version_mismatch() {
     for fields in ["0 up 22", "100 up ?", "100 busy 22", "100 up 22 x"] {
-        let frame = format!("RMB/1 OK {fields} 1.2.11 gexpected");
+        let frame = format!("PCM/1 OK {fields} 1.2.11 gexpected");
         assert!(parse_status(&frame, &identity()).is_err());
     }
 }

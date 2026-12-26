@@ -128,7 +128,7 @@ async fn status(
     latest: watch::Receiver<Option<MachineIdentity>>,
 ) -> io::Result<()> {
     let mut frames = FramedRead::new(connection, FrameCodec(STATUS_FRAME_LIMIT));
-    if bounded(next_frame(&mut frames)).await? != "RMB/1 status" {
+    if bounded(next_frame(&mut frames)).await? != "PCM/1 status" {
         return Err(invalid("expected a session status request"));
     }
     let frame = status_frame(&identity, latest.borrow().as_ref());
@@ -144,7 +144,7 @@ fn status_frame(identity: &BuildIdentity, machine: Option<&MachineIdentity>) -> 
         None => "down 0 - -".into(),
     };
     format!(
-        "RMB/1 OK {} {core} {} {}\n",
+        "PCM/1 OK {} {core} {} {}\n",
         std::process::id(),
         identity.version,
         identity.build

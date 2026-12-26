@@ -23,7 +23,6 @@ pub fn write_document(settings: &Settings, document: &mut Value) {
 fn permission_fields(access: Permissions) -> Value {
     json!({
         "read": access.read,
-        "control": access.devices != 0,
         "allow_lock": access.lock,
         "allow_shutdown": access.shutdown,
         "device_permissions": access.devices,
@@ -47,16 +46,7 @@ fn token_fields(token: &Token) -> Value {
     fields
 }
 
-fn devices(mask: Option<u8>, control: bool) -> u8 {
-    mask.unwrap_or(if control {
-        Permissions::DEFAULT_DEVICES
-    } else {
-        0
-    })
-}
-
 fn read_permissions(value: &Value, default: Permissions) -> Permissions {
-    let control = value["control"].as_bool().unwrap_or(default.devices != 0);
     let mask = value["device_permissions"]
         .as_u64()
         .and_then(|n| u8::try_from(n).ok())
@@ -67,7 +57,11 @@ fn read_permissions(value: &Value, default: Permissions) -> Permissions {
         shutdown: value["allow_shutdown"]
             .as_bool()
             .unwrap_or(default.shutdown),
-        devices: devices(mask, control),
+        devices: if value.is_null() {
+            default.devices
+        } else {
+            mask.unwrap_or(0)
+        },
     }
 }
 
@@ -88,17 +82,16 @@ fn read_listener(value: &Value, mut listener: Listener) -> Listener {
     listener
 }
 
-// All four original access fields are required for an existing token.
 #[derive(Deserialize)]
 struct StoredToken {
     id: String,
     name: String,
     digest: String,
     read: bool,
-    control: bool,
     #[serde(flatten)]
     actions: StoredActions,
-    device_permissions: Option<u8>,
+    #[serde(default)]
+    device_permissions: u8,
 }
 
 #[derive(Deserialize)]
@@ -113,7 +106,7 @@ impl From<StoredToken> for Token {
             read: entry.read,
             lock: entry.actions.allow_lock,
             shutdown: entry.actions.allow_shutdown,
-            devices: devices(entry.device_permissions, entry.control),
+            devices: entry.device_permissions,
         };
         Self {
             connection: McpConnection {
@@ -138,19 +131,19 @@ fn read_tokens(value: &Value) -> Vec<Token> {
 mod tests {
     use super::*;
 
-    fn legacy() -> Value {
+    fn fixture() -> Value {
         json!({"ui": {
-            "homeAssistant": {"enabled": true, "token_digest": "a".repeat(64), "control": true},
+            "homeAssistant": {"enabled": true, "token_digest": "a".repeat(64), "device_permissions": Permissions::DEFAULT_DEVICES},
             "mcp": {"enabled": true, "tokens": [{
                 "id": "1".repeat(32), "digest": "b".repeat(64), "name": "client",
-                "read": true, "control": false, "allow_lock": true, "allow_shutdown": false
+                "read": true, "device_permissions": 0, "allow_lock": true, "allow_shutdown": false
             }]}
         }})
     }
 
     #[test]
-    fn legacy_settings_keep_pairing_and_independent_permissions() {
-        let mut document = legacy();
+    fn current_settings_keep_pairing_and_independent_permissions() {
+        let mut document = fixture();
         let original = from_document(&document);
         write_document(&original, &mut document);
         let restored = from_document(&document);
@@ -167,9 +160,12 @@ mod tests {
     }
 
     #[test]
-    fn explicit_mask_takes_priority_and_invalid_tokens_are_discarded() {
-        let mut document = legacy();
-        document["ui"]["homeAssistant"]["device_permissions"] = json!(0);
+    fn missing_mask_denies_device_access_and_invalid_tokens_are_discarded() {
+        let mut document = fixture();
+        document["ui"]["homeAssistant"]
+            .as_object_mut()
+            .unwrap()
+            .remove("device_permissions");
         document["ui"]["mcp"]["tokens"][0]["device_permissions"] = json!(255);
         let settings = from_document(&document);
         assert_eq!(settings.home_assistant.permissions.devices, 0);

@@ -87,7 +87,7 @@ This instruction overrides the delegated Reviewer requirement while it remains a
   controls, or "not available on this platform" placeholder cards. Actual operation
   failures remain distinct from an absent feature and must not be disguised as success.
 - Use recognizable product/component names in UI and installer helper filenames shown
-  by Windows. Avoid opaque abbreviations such as `rmb-maintenance` in user-facing prompts.
+  by Windows. Avoid opaque abbreviations in user-facing prompts.
 - Keep unsupported, unimplemented, failed and confirmed hardware states distinct.
   Never infer successful charge control from a successful API call alone.
 - Keep UI/core version and payload build compatibility explicit. Health checks must

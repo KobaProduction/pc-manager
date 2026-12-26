@@ -14,7 +14,7 @@ from aiohttp import ClientSession, Fingerprint
 from yarl import URL
 
 HOST = URL('wss://127.0.0.1:29171/pc-manager/v1')
-module = Path(__file__).resolve().parents[1] / 'custom_components/redmibook_manager/client.py'
+module = Path(__file__).resolve().parents[1] / 'custom_components/pc_manager/client.py'
 spec = spec_from_file_location('koba_acceptance_hacs_client', module)
 assert spec is not None and spec.loader is not None
 HACS = module_from_spec(spec)
@@ -41,7 +41,7 @@ async def request(endpoint, identity, op):
 def key(reply):
     assert reply['error'] is None, reply['error']
     marker, secret, fingerprint = reply['issuedCredential'].split('.')
-    assert marker == 'rmb2'
+    assert marker == 'pcm2'
     return secret, Fingerprint(bytes.fromhex(fingerprint))
 
 

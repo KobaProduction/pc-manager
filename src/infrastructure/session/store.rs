@@ -9,7 +9,7 @@ use crate::document_projection::{
 };
 use domain::{
     preferences::{PreferenceChange, PreferenceSnapshot},
-    presets::{Catalog, Preset, STARTER_VERSION},
+    presets::{Catalog, Preset},
 };
 use serde_json::{Value, json};
 
@@ -144,7 +144,7 @@ impl Store {
                 "preferences changed while the preset editor was open",
             ));
         }
-        self.update_presets(presets, None)
+        self.update_presets(presets)
     }
     pub fn reset_presets(&mut self, revision: u64, catalog: &Catalog) -> io::Result<bool> {
         if self.snapshot.revision != revision {
@@ -152,7 +152,7 @@ impl Store {
                 "preferences changed while the preset editor was open",
             ));
         }
-        self.update_presets(&[catalog.starter()], Some(STARTER_VERSION))
+        self.update_presets(&[catalog.starter()])
     }
     pub fn reset_preferences(&mut self, revision: u64, catalog: &Catalog) -> io::Result<bool> {
         if self.snapshot.revision != revision {
@@ -160,29 +160,28 @@ impl Store {
         }
         let mut candidate = self.document.clone();
         clear_user_settings(&mut candidate, &self.snapshot)?;
-        set_presets(&mut candidate, &[catalog.starter()], Some(STARTER_VERSION))?;
+        set_presets(&mut candidate, &[catalog.starter()])?;
         self.accept(candidate)
     }
 
     pub fn init_presets(&mut self, catalog: &Catalog) -> io::Result<bool> {
-        let version = self.document["ui"]["starterPresetVersion"]
-            .as_u64()
-            .unwrap_or_default();
-        if !catalog.needs_starter_migration(version) {
+        if !self.document["ui"]["trayPresets"].is_null() {
             return Ok(false);
         }
-        let mut presets = crate::document_projection::presets(&self.document)?;
-        catalog.migrate_presets(version, &mut presets);
-        self.update_presets(&presets, Some(STARTER_VERSION))
+        let starter = catalog.starter();
+        if starter
+            .buttons
+            .iter()
+            .all(|button| button.actions.is_empty())
+        {
+            return Ok(false);
+        }
+        self.update_presets(&[starter])
     }
 
-    fn update_presets(
-        &mut self,
-        presets: &[Preset],
-        starter_version: Option<u8>,
-    ) -> io::Result<bool> {
+    fn update_presets(&mut self, presets: &[Preset]) -> io::Result<bool> {
         let mut candidate = self.document.clone();
-        set_presets(&mut candidate, presets, starter_version)?;
+        set_presets(&mut candidate, presets)?;
         self.accept(candidate)
     }
 }

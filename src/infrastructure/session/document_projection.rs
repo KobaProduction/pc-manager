@@ -35,14 +35,7 @@ pub fn clear_user_settings(document: &mut Value, snapshot: &PreferenceSnapshot) 
     Ok(())
 }
 
-pub fn set_presets(
-    document: &mut Value,
-    presets: &[Preset],
-    starter_version: Option<u8>,
-) -> io::Result<()> {
+pub fn set_presets(document: &mut Value, presets: &[Preset]) -> io::Result<()> {
     document["ui"]["trayPresets"] = encode_presets(presets)?;
-    if let Some(version) = starter_version {
-        document["ui"]["starterPresetVersion"] = version.into();
-    }
     Ok(())
 }

@@ -163,7 +163,7 @@ version can remain unchanged. Build, product, IPC and schema versions are distin
    adapters; wait for actual stop with timeouts. Prevent supervision/autostart races.
    Never kill unrelated processes by basename.
 3. Replace owned payload files and remove obsolete files using a manifest. Preserve
-   user/machine settings and apply safe versioned migrations.
+   user and machine settings in the current data directories.
 4. Restore previously enabled hosts in the right identity/session. Verify readiness,
    build identity and protocol compatibility. Restore tray/settings only if previously
    present, retaining closed/hidden state. Never run user UI elevated.

@@ -176,7 +176,7 @@ pub trait BatteryPort {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PendingWrite {
-    LegacyOrInvalid,
+    Invalid,
     Known(Vec<FirmwareCommand>),
 }
 pub trait PolicyStore {

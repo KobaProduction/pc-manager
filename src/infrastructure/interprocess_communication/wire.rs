@@ -99,7 +99,7 @@ fn hex(value: &str, len: usize) -> bool {
 
 pub fn parse_status(line: &str, expected: &BuildIdentity) -> io::Result<RuntimeHealth> {
     let fields: Vec<_> = line.split(' ').collect();
-    let ["RMB/1", "OK", pid, status, core_pid, versions @ ..] = fields.as_slice() else {
+    let ["PCM/1", "OK", pid, status, core_pid, versions @ ..] = fields.as_slice() else {
         return Err(invalid("invalid session status frame"));
     };
     if pid.parse::<u32>().map_err(invalid)? == 0 || core_pid.parse::<u32>().is_err() {

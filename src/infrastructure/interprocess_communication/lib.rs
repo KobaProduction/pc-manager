@@ -166,7 +166,7 @@ impl Session {
             }
             Err(error) => return Err(error),
         };
-        socket.write_all(b"RMB/1 status\n").await?;
+        socket.write_all(b"PCM/1 status\n").await?;
         let mut frames = FramedRead::new(socket, FrameCodec(wire::STATUS_FRAME_LIMIT));
         wire::parse_status(&next_frame(&mut frames).await?, &self.identity)
     }
@@ -361,7 +361,7 @@ impl DeviceConnection<'_> {
     }
 
     fn update(&mut self, view: &mut LiveView, frame: &str) -> io::Result<()> {
-        if frame.starts_with("RMB/1 OK ") {
+        if frame.starts_with("PCM/1 OK ") {
             view.health = wire::parse_status(frame, self.identity)?;
         } else if let Some(result) = self.handle_frame(frame, &mut view.snapshot)? {
             view.refresh = RefreshState::Finished(result);

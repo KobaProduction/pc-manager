@@ -33,9 +33,9 @@ use tokio::task::JoinHandle;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 #[tokio::test]
-async fn migrates_a_profile_and_persists_only_confirmed_changes() {
+async fn imports_a_profile_and_persists_only_confirmed_changes() {
     let staging = tempfile::tempdir().unwrap();
-    let external = staging.path().join("legacy-settings.json");
+    let external = staging.path().join("import-settings.json");
     let directory = staging.path().join("rust-profile");
     fs::create_dir(&directory).unwrap();
     let original = fixture();
@@ -49,7 +49,7 @@ async fn migrates_a_profile_and_persists_only_confirmed_changes() {
     edit_preferences().await;
     stop_server(server).await;
     timeout(DEADLINE, writer).await.unwrap().unwrap().unwrap();
-    check_migration(&directory, &external, &original);
+    check_import(&directory, &external, &original);
 }
 
 fn import_exclusively(directory: &Path, external: &Path) -> Store {
@@ -131,7 +131,7 @@ async fn check_initial_views(editor: &mut PreferenceObserver, follower: &mut Pre
     assert_eq!(initial.snapshot.unwrap().theme, ThemePreference::Dark);
 }
 
-fn check_migration(directory: &Path, external: &Path, original: &Value) {
+fn check_import(directory: &Path, external: &Path, original: &Value) {
     let mut expected = original.clone();
     expected["revision"] = json!(44);
     expected["ui"]["language"] = json!("ru");
@@ -246,7 +246,7 @@ async fn revision(observer: &mut PreferenceObserver, revision: u64) -> Preferenc
 
 fn fixture() -> Value {
     json!({
-        "schema": 1, "revision": 42, "legacySetting": {"keep": true},
+        "schema": 1, "revision": 42, "unrelatedSetting": {"keep": true},
         "ui": {
             "language": "en", "theme": "dark", "trayAutostart": false,
             "refreshCycleRates": [60, 120],

@@ -163,8 +163,8 @@ fn design(value: &str) -> Option<bool> {
 }
 fn parse_bool(value: &str) -> Option<bool> {
     match value {
-        "true" | "1" => Some(true),
-        "false" | "0" => Some(false),
+        "true" => Some(true),
+        "false" => Some(false),
         _ => None,
     }
 }
@@ -222,15 +222,9 @@ mod tests {
     }
 
     #[test]
-    fn accepts_legacy_values_and_rejects_malformed_requests() {
-        assert_eq!(
-            decode("osdSound", "1"),
-            Some(Change::Osd(OsdChange::Sound(true)))
-        );
-        assert_eq!(
-            decode("batteryIntervalMs", "5"),
-            Some(Change::BatteryIntervalMs(5000))
-        );
+    fn rejects_noncanonical_values_and_malformed_requests() {
+        assert_eq!(decode("osdSound", "1"), None);
+        assert_eq!(decode("batteryIntervalMs", "5"), None);
         assert_eq!(decode("osdScreen", "windows-display-0"), None);
         assert_eq!(decode("refreshCycleRates", "60,60"), None);
         assert_eq!(decode("traySections", "battery,"), None);

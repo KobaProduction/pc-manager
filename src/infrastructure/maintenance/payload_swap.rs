@@ -30,11 +30,7 @@ impl Swap {
     }
 
     pub(super) fn park(&mut self, root: &Path) -> io::Result<()> {
-        self.park_paths(payload::movable(root)?)
-    }
-
-    pub(super) fn park_paths(&mut self, paths: Vec<PathBuf>) -> io::Result<()> {
-        for path in paths {
+        for path in payload::movable(root)? {
             let name = path
                 .file_name()
                 .ok_or_else(|| io::Error::other("missing payload name"))?;
@@ -120,17 +116,15 @@ mod tests {
     }
 
     #[test]
-    fn partial_move_can_be_undone() -> io::Result<()> {
+    fn failed_activation_restores_parked_payload() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
-        let manifest = root.join("payload.manifest");
-        fs::write(&manifest, "old")?;
+        version(root, "bin", "previous")?;
         let mut swap = Swap::new(root)?;
-        let paths = vec![manifest.clone(), root.join("missing")];
-        assert!(swap.park_paths(paths).is_err());
-        assert!(!manifest.try_exists()?);
+        swap.park(root)?;
+        assert!(swap.activate(&root.join("missing-stage"), root).is_err());
         swap.restore(root)?;
-        assert_eq!(fs::read(manifest)?, b"old");
+        assert_eq!(fs::read(root.join("bin/version"))?, b"previous");
         Ok(())
     }
 }

@@ -12,7 +12,7 @@ pub(crate) struct PolicyFiles {
 
 impl PolicyStore for PolicyFiles {
     fn load(&self) -> io::Result<Option<ChargeLimit>> {
-        let path = self.root.join("charge-policy.v1");
+        let path = self.root.join("charge-policy.v2");
         if !is_regular(&path)? {
             return Ok(None);
         }
@@ -23,8 +23,8 @@ impl PolicyStore for PolicyFiles {
         }
         let parts: Vec<_> = bytes.split_ascii_whitespace().collect();
         match parts.as_slice() {
-            ["RMB-CHARGE-1", "80"] => Ok(Some(ChargeLimit::Protection80)),
-            ["RMB-CHARGE-1", "100"] => Ok(Some(ChargeLimit::Full)),
+            ["PCM-CHARGE-1", "80"] => Ok(Some(ChargeLimit::Protection80)),
+            ["PCM-CHARGE-1", "100"] => Ok(Some(ChargeLimit::Full)),
             _ => Err(io::Error::other("invalid stored charge policy")),
         }
     }
@@ -41,16 +41,16 @@ impl PolicyStore for PolicyFiles {
         let mut bytes = Vec::new();
         File::open(path)?.take(4097).read_to_end(&mut bytes)?;
         if bytes.len() > 4096 {
-            return Ok(Some(PendingWrite::LegacyOrInvalid));
+            return Ok(Some(PendingWrite::Invalid));
         }
         Ok(Some(parse_pending(&bytes)))
     }
     fn save(&self, limit: ChargeLimit) -> io::Result<()> {
         let mut stage = tempfile::NamedTempFile::new_in(&self.root)?;
-        writeln!(stage, "RMB-CHARGE-1 {}", limit.percent())?;
+        writeln!(stage, "PCM-CHARGE-1 {}", limit.percent())?;
         stage.as_file().sync_all()?;
         stage
-            .persist(self.root.join("charge-policy.v1"))
+            .persist(self.root.join("charge-policy.v2"))
             .map_err(|error| error.error)?;
         Ok(())
     }
@@ -96,7 +96,7 @@ impl PolicyFiles {
 }
 
 fn parse_pending(bytes: &[u8]) -> PendingWrite {
-    pending_commands(bytes).map_or(PendingWrite::LegacyOrInvalid, PendingWrite::Known)
+    pending_commands(bytes).map_or(PendingWrite::Invalid, PendingWrite::Known)
 }
 
 fn pending_commands(bytes: &[u8]) -> Option<Vec<FirmwareCommand>> {
@@ -181,6 +181,22 @@ fn utc_now() -> String {
 mod pending_tests {
     use super::*;
     #[test]
+    fn charge_policy_round_trips_and_rejects_unknown_formats() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PolicyFiles {
+            root: root.path().to_path_buf(),
+        };
+        let path = root.path().join("charge-policy.v2");
+        fs::write(&path, "invalid 80\n").unwrap();
+        assert!(store.load().is_err());
+        store.save(ChargeLimit::Protection80).unwrap();
+        assert_eq!(store.load().unwrap(), Some(ChargeLimit::Protection80));
+        store.save(ChargeLimit::Full).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "PCM-CHARGE-1 100\n");
+        assert_eq!(store.load().unwrap(), Some(ChargeLimit::Full));
+    }
+
+    #[test]
     fn inspection_never_clears_pending_marker() {
         let root = tempfile::tempdir().unwrap();
         let store = PolicyFiles {
@@ -200,7 +216,7 @@ mod pending_tests {
         assert!(store.unsettled().unwrap());
     }
     #[test]
-    fn pending_round_trip_and_legacy_fail_closed() {
+    fn pending_round_trip_and_invalid_marker_fail_closed() {
         let commands = [
             FirmwareCommand::ChargeLimit(ChargeLimit::Full),
             FirmwareCommand::ChargeLimit(ChargeLimit::Protection80),
@@ -210,10 +226,10 @@ mod pending_tests {
             parse_pending(&bytes),
             PendingWrite::Known(commands.to_vec())
         );
-        assert_eq!(parse_pending(b""), PendingWrite::LegacyOrInvalid);
+        assert_eq!(parse_pending(b""), PendingWrite::Invalid);
         assert_eq!(
             parse_pending(br#"{"schema":1,"commands":[]}"#),
-            PendingWrite::LegacyOrInvalid
+            PendingWrite::Invalid
         );
     }
 }

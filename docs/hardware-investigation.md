@@ -22,7 +22,7 @@ vendor process termination or power-setting changes were performed for this inve
 under the current unelevated identity.
 Do not silently replace permission denial with unsupported hardware.
 
-An administrator-run **read-only** `redmibook-device status` probe subsequently
+An administrator-run **read-only** device status probe subsequently
 succeeded on this exact P0A0A BIOS: firmware-reported charge policy was 100% and
 performance profile was 1 (Balanced). Both GET replies passed status, selector and
 value validation. This is execution evidence for those GETs only: no SET was sent,
@@ -156,7 +156,7 @@ WMI event payload. WMAA's ordinary performance SET path also invokes QV20(1,0x16
 Thus event 0x16 cannot uniquely identify a physical Fn+K press. Manager exposes
 Fn+K as fixed, and profile announcements only update observed state and OSD.
 No firmware suppression mechanism has been qualified; do not promise arbitrary
-Fn+K reassignment or dispatch saved legacy bindings on these notifications.
+Fn+K reassignment or dispatch obsolete bindings on these notifications.
 
 ## Windows features outside firmware
 

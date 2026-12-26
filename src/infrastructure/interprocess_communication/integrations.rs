@@ -304,7 +304,7 @@ mod host;
 #[cfg(any(windows, target_os = "linux"))]
 pub use host::{AdminJob, AdminOperation, IntegrationServer, PairingGate, PairingState};
 #[test]
-fn legacy_anonymous_flag_round_trips() {
+fn anonymous_flag_round_trips() {
     #[derive(Serialize, Deserialize)]
     struct Settings(#[serde(with = "WireSettings")] IntegrationSettings);
     for anonymous in [false, true] {

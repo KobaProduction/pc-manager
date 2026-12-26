@@ -57,7 +57,7 @@ resolver's `identity` object as JSON. Pass an explicit fixture to import
 schema 1 into a fresh profile.
 
 ```powershell
-./target/debug/pc-manager-session.exe --preferences migration-check <build-identity.json> --import <settings-fixture.json>
+./target/debug/pc-manager-session.exe --preferences profile-check <build-identity.json> --import <settings-fixture.json>
 ```
 
 The authority prints its Windows pipe endpoint. Use that endpoint with
@@ -67,14 +67,14 @@ holds an exclusive profile lease, projects language and theme to peers, and
 preserves unknown fields and stored settings when applying those two keys.
 After a change, it acknowledges the new revision in RAM, coalesces disk writes
 on a worker and flushes accepted changes on graceful shutdown. The development
-profile lives under the separate Koba PC Manager Rust Development directory in
+profile lives under the separate PC Manager Development directory in
 Local AppData.
 
 Start both the Rust device stream and preferences authority with the development
 command. It prints a JSON line with the bound session and preferences endpoints.
 
 ```powershell
-./target/debug/pc-manager-session.exe --development migration-check <build-identity.json>
+./target/debug/pc-manager-session.exe --development profile-check <build-identity.json>
 ```
 
 In another terminal, pass the printed endpoints and the same manifest to the
@@ -110,7 +110,7 @@ Manager. Both paths check protocol and build identity for firmware diagnostics.
 ./target/debug/pc-manager-core.exe --development <build-identity.json>
 ./target/debug/pc-manager-core.exe --profile-development <pid> <build-identity.json>
 ./target/debug/pc-manager-core.exe --firmware-development <pid> <build-identity.json>
-./target/debug/pc-manager-session.exe --development migration-check <build-identity.json> --machine-process <pid>
+./target/debug/pc-manager-session.exe --development profile-check <build-identity.json> --machine-process <pid>
 ```
 
 The SMBIOS profile contains the machine model, board and firmware versions. The

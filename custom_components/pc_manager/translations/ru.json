@@ -91,7 +91,8 @@
         "state": {
           "economy": "Минимальный",
           "balanced": "Основной",
-          "performance": "Максимальный"
+          "performance": "Максимальный",
+          "manual": "Вручную"
         }
       }
     },

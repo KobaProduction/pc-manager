@@ -18,7 +18,6 @@ const FILES: &[&str] = &[
     "pc-manager-session.exe",
     "pc-manager-tray.exe",
 ];
-pub const PREVIOUS: &[&str] = &["bin", "plugins", "qml", "licenses", "payload.manifest"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,19 +98,12 @@ fn plain(path: &Path) -> io::Result<fs::Metadata> {
 }
 
 pub fn movable(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut entries = Vec::new();
-    for &name in PREVIOUS {
-        let path = root.join(name);
-        match plain(&path) {
-            Ok(metadata) if (name == "payload.manifest") == metadata.is_file() => {
-                entries.push(path);
-            }
-            Ok(_) => return Err(invalid("unexpected object in installation directory")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+    let bin = root.join("bin");
+    match directory(&bin) {
+        Ok(()) => Ok(vec![bin]),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
-    Ok(entries)
 }
 
 pub fn binaries(root: &Path) -> io::Result<Vec<PathBuf>> {
@@ -200,19 +192,12 @@ mod tests {
     #[test]
     fn upgrade_moves_only_owned_payload_paths() -> io::Result<()> {
         let root = tempfile::tempdir()?;
-        for name in ["bin", "plugins", "qml", "licenses", "notes"] {
+        for name in ["bin", "notes"] {
             fs::create_dir(root.path().join(name))?;
         }
-        fs::write(root.path().join("payload.manifest"), "previous payload")?;
         fs::write(root.path().join("settings.json"), "owner data")?;
         let paths = movable(root.path())?;
-        assert_eq!(
-            paths,
-            PREVIOUS
-                .iter()
-                .map(|name| root.path().join(name))
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(paths, vec![root.path().join("bin")]);
         Ok(())
     }
 }

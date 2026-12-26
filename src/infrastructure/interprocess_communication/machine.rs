@@ -102,7 +102,7 @@ impl MachineClient {
     pub async fn identity(self) -> io::Result<MachineIdentity> {
         bounded(async {
             let (mut pipe, pid) = self.connect().await?;
-            pipe.write_all(b"RMB/1 PING\n").await?;
+            pipe.write_all(b"PCM/1 PING\n").await?;
             let mut reader = FramedRead::new(pipe, FrameCodec(STATUS_FRAME_LIMIT));
             parse_ping(&next_frame(&mut reader).await?, pid)
         })
@@ -114,7 +114,7 @@ impl MachineClient {
     pub async fn profile(self, expected: &BuildIdentity) -> io::Result<DeviceProfile> {
         bounded(async {
             let (mut pipe, pid) = self.connect().await?;
-            pipe.write_all(b"RMB/1 PROFILE\n").await?;
+            pipe.write_all(b"PCM/1 PROFILE\n").await?;
             let mut reader = FramedRead::new(pipe, FrameCodec(PROFILE_FRAME_LIMIT));
             let reply: ProfileReply =
                 serde_json::from_str(&next_frame(&mut reader).await?).map_err(invalid)?;
@@ -131,7 +131,7 @@ impl MachineClient {
     /// Returns authentication, transport, compatibility, busy and firmware read errors.
     pub async fn firmware(self, expected: &BuildIdentity) -> io::Result<FirmwareObservations> {
         let (mut pipe, pid) = bounded(self.connect()).await?;
-        let request = format!("RMB/1 FIRMWARE {} {}\n", expected.version, expected.build);
+        let request = format!("PCM/1 FIRMWARE {} {}\n", expected.version, expected.build);
         bounded(pipe.write_all(request.as_bytes())).await?;
         let mut reader = FramedRead::new(pipe, FrameCodec(PROFILE_FRAME_LIMIT));
         let frame = timeout(REFRESH_DEADLINE, next_frame(&mut reader)).await??;
@@ -204,7 +204,7 @@ fn authenticate_pipe(pipe: &NamedPipeClient, expected: NonZeroU32) -> io::Result
 
 fn parse_ping(line: &str, pid: NonZeroU32) -> io::Result<MachineIdentity> {
     match line.split(' ').collect::<Vec<_>>().as_slice() {
-        ["RMB/1", "PONG", version, build, server] if server.parse::<NonZeroU32>() == Ok(pid) => {
+        ["PCM/1", "PONG", version, build, server] if server.parse::<NonZeroU32>() == Ok(pid) => {
             Ok(MachineIdentity {
                 build: BuildIdentity {
                     version: (*version).into(),
@@ -375,11 +375,11 @@ async fn handle(
     let writer = reader.get_mut();
     let pid = std::process::id();
     match input.as_str() {
-        "RMB/1 PING" => {
-            let frame = format!("RMB/1 PONG {} {} {pid}\n", identity.version, identity.build);
+        "PCM/1 PING" => {
+            let frame = format!("PCM/1 PONG {} {} {pid}\n", identity.version, identity.build);
             bounded(writer.write_all(frame.as_bytes())).await
         }
-        "RMB/1 PROFILE" => profile_reply(writer, &identity, reads.profile).await,
+        "PCM/1 PROFILE" => profile_reply(writer, &identity, reads.profile).await,
         request if request.starts_with('{') => {
             let outcome = reads.apply(request, &identity, writer).await;
             bounded(send_json(writer, reply_frame(&identity, outcome))).await
@@ -416,7 +416,7 @@ async fn firmware_reply(
 ) -> io::Result<()> {
     let pid = std::process::id();
     let supplied = input
-        .strip_prefix("RMB/1 FIRMWARE ")
+        .strip_prefix("PCM/1 FIRMWARE ")
         .ok_or_else(|| invalid("unknown machine diagnostics request"))?;
     let data = reads.firmware(supplied, identity).await;
     bounded(send_json(

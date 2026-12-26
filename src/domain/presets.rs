@@ -372,7 +372,5 @@ fn fastest(scheme: &str) -> StarterButton<'_> {
     }
 }
 
-mod migration;
-pub use migration::STARTER_VERSION;
 #[cfg(test)]
 mod execution_tests;

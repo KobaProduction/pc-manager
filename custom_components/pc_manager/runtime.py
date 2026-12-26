@@ -21,13 +21,10 @@ from .client import (
     LaptopClient,
     endpoint,
     reject_redirect,
-    tls_context,
 )
 from .const import (
     CONF_DEVICE_NAME,
-    CONF_REGISTRY_ID,
     CONF_SERVER_FINGERPRINT,
-    CONF_TRUSTED_CA,
     DOMAIN,
     DEFAULT_DEVICE_NAME,
 )
@@ -39,7 +36,6 @@ class Runtime:
     def __init__(self, hass: HomeAssistant, session: ClientSession, client: LaptopClient) -> None:
         self.hass = hass
         self.client = client
-        self.registry_id: str | None = None
         self._session = session
         self._listeners: set[Callable[[], None]] = set()
         self._task: asyncio.Task[None] | None = None
@@ -65,27 +61,15 @@ class Runtime:
 
     async def connect(self, entry: PCManagerEntry) -> None:
         """Connect to the configured identity and synchronize the device registry."""
-        original = entry.data
-        await self.client.connect(entry.unique_id, migrate=CONF_REGISTRY_ID not in original)
+        await self.client.connect(entry.unique_id)
         identity = self.client.identity
         if identity is None:
             raise ConnectionFailed("Laptop identity is unavailable")
-        if entry.data is not original:
-            raise ConnectionFailed("Configuration changed while connecting")
-        self.registry_id = original.get(CONF_REGISTRY_ID) or entry.unique_id or identity.device_id
-        data = {**original, CONF_DEVICE_NAME: identity.name}
-        if not self.client.legacy_host:
-            data[CONF_REGISTRY_ID] = self.registry_id
-        if entry.unique_id != identity.device_id and any(
-            other.entry_id != entry.entry_id and other.unique_id == identity.device_id
-            for other in self.hass.config_entries.async_entries(DOMAIN)
-        ):
-            raise ConnectionFailed("Laptop already registered")
-        if data != original or entry.unique_id != identity.device_id:
-            previous = original.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
+        previous = entry.data.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
+        if entry.data.get(CONF_DEVICE_NAME) != identity.name:
             title = identity.name if entry.title == previous else entry.title
             self.hass.config_entries.async_update_entry(
-                entry, title=title, data=data, unique_id=identity.device_id
+                entry, title=title, data={**entry.data, CONF_DEVICE_NAME: identity.name}
             )
         self._sync_device(entry, identity)
 
@@ -94,7 +78,7 @@ class Runtime:
         registry = dr.async_get(self.hass)
         device = registry.async_get_or_create(
             config_entry_id=entry.entry_id,
-            identifiers={(DOMAIN, self.registry_id)},
+            identifiers={(DOMAIN, identity.device_id)},
             name=identity.name,
         )
         # A MAC is a hint for DHCP discovery. Never merge two registry devices by MAC.
@@ -140,10 +124,10 @@ PCManagerEntry = ConfigEntry[Runtime]
 async def make_runtime(hass: HomeAssistant, data: Mapping[str, Any]) -> Runtime:
     """Build a session restricted to the configured TLS endpoint."""
     url = endpoint(data[CONF_HOST], data[CONF_PORT])
-    if fingerprint := data.get(CONF_SERVER_FINGERPRINT):
-        tls = Fingerprint(bytes.fromhex(fingerprint))
-    else:
-        tls = await hass.async_add_executor_job(tls_context, data.get(CONF_TRUSTED_CA, ""))
+    fingerprint = data.get(CONF_SERVER_FINGERPRINT)
+    if not isinstance(fingerprint, str) or len(fingerprint) != 64:
+        raise ValueError("Missing or invalid server fingerprint")
+    tls = Fingerprint(bytes.fromhex(fingerprint))
     session = async_create_clientsession(
         hass,
         auto_cleanup=False,

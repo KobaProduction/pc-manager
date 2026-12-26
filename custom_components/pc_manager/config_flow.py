@@ -18,7 +18,6 @@ from .client import AuthenticationFailed, ConnectionFailed, Identity, endpoint
 from .const import (
     CONF_DEVICE_NAME,
     CONF_PAIRING_CODE,
-    CONF_REGISTRY_ID,
     CONF_SERVER_FINGERPRINT,
     DEFAULT_PORT,
     DOMAIN,
@@ -37,7 +36,7 @@ FORM = vol.Schema(
     }
 )
 DISCOVERY_FORM = vol.Schema({vol.Required(CONF_PAIRING_CODE): CODE_FIELD})
-PAIRING_CODE = re.compile(r"rmb([12])\.([A-Za-z0-9_-]{43})\.([a-f0-9]{64})")
+PAIRING_CODE = re.compile(r"pcm2\.([A-Za-z0-9_-]{43})\.([a-f0-9]{64})")
 SHA256_HEX = re.compile(r"[a-f0-9]{64}")
 
 
@@ -94,15 +93,8 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         device_id = next((value for domain, value in device.identifiers if domain == DOMAIN), None)
         if device_id is None or not SHA256_HEX.fullmatch(device_id):
             return self.async_abort(reason="invalid_discovery")
-        known = next((
-            item for item in self._async_current_entries()
-            if item.entry_id in device.config_entries
-            and item.data.get(CONF_REGISTRY_ID, item.unique_id) == device_id
-        ), None)
-        if known is None or not known.unique_id:
-            return self.async_abort(reason="invalid_discovery")
-        entry = await self.async_set_unique_id(known.unique_id)
-        if entry is not known:
+        entry = await self.async_set_unique_id(device_id)
+        if entry is None or entry.entry_id not in device.config_entries:
             return self.async_abort(reason="invalid_discovery")
         return await self._rediscover(entry, str(address), entry.data[CONF_PORT])
 
@@ -117,7 +109,7 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 runtime = await make_runtime(self.hass, {**original, **updates})
                 try:
-                    await runtime.client.connect(entry.unique_id, migrate=CONF_REGISTRY_ID not in original)
+                    await runtime.client.connect(entry.unique_id)
                 finally:
                     await runtime.close()
             except (ConnectionFailed, ValueError):
@@ -138,7 +130,7 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 identity, data = await self._validate(
                     {**user_input, CONF_HOST: host, CONF_PORT: port},
-                    expected_id=self.unique_id, require_one_time_code=True,
+                    expected_id=self.unique_id,
                 )
             except AuthenticationFailed:
                 errors["base"] = "invalid_auth"
@@ -196,7 +188,6 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(identity.device_id)
                 if entry is not None:
                     self._abort_if_unique_id_mismatch()
-                    data[CONF_REGISTRY_ID] = entry.data.get(CONF_REGISTRY_ID) or identity.device_id
                     previous = entry.data.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
                     title = identity.name if entry.title == previous else entry.title
                     return self.async_update_reload_and_abort(entry, data=data, title=title)
@@ -213,7 +204,6 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _validate(
         self, user_input: dict[str, Any], expected_id: str | None = None,
-        *, require_one_time_code: bool = False,
     ) -> tuple[Identity, dict[str, Any]]:
         host, port = user_input[CONF_HOST].strip(), user_input[CONF_PORT]
         try:
@@ -223,27 +213,18 @@ class PCManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         pairing = PAIRING_CODE.fullmatch(user_input[CONF_PAIRING_CODE].strip())
         if pairing is None:
             raise ValueError("invalid_pairing_code")
-        version, code, fingerprint = pairing.groups()
-        if require_one_time_code and version != "2":
-            raise ValueError("invalid_pairing_code")
-        if expected_id is None and version == "2" and any(
+        code, fingerprint = pairing.groups()
+        if expected_id is None and any(
             entry.data.get(CONF_SERVER_FINGERPRINT) == fingerprint for entry in self._async_current_entries()
         ):
             raise ValueError("already_paired")
-        data = {CONF_HOST: host, CONF_PORT: port, CONF_TOKEN: code if version == "1" else "",
+        data = {CONF_HOST: host, CONF_PORT: port, CONF_TOKEN: "",
                 CONF_SERVER_FINGERPRINT: fingerprint}
         runtime = await make_runtime(self.hass, data)
         try:
-            if version == "2":
-                identity, token = await runtime.client.pair(code, expected_id)
-                data[CONF_TOKEN] = token
-            else:
-                await runtime.client.connect(expected_id)
-                identity = runtime.client.identity
-                if identity is None:
-                    raise ConnectionFailed
+            identity, token = await runtime.client.pair(code, expected_id)
+            data[CONF_TOKEN] = token
             data[CONF_DEVICE_NAME] = identity.name
-            data[CONF_REGISTRY_ID] = identity.device_id
             return identity, data
         finally:
             await runtime.close()

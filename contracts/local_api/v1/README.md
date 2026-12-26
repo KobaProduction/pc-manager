@@ -13,7 +13,7 @@ routes the request. The OS access checks establish the peer identity.
 
 | Channel | Purpose | Source |
 | --- | --- | --- |
-| Session status | Bounded `RMB/1 status` exchange confirms the resident and machine identities. Both builds must match before the client reports Ready. | [Session client](../../../rust/local-ipc/src/lib.rs) |
+| Session status | Bounded `PCM/1 status` exchange confirms the resident and machine identities. Both builds must match before the client reports Ready. | [Session client](../../../rust/local-ipc/src/lib.rs) |
 | Device state | Device snapshot stream, explicit correlated refresh and battery sampling leases. | [Device server](../../../rust/local-ipc/src/device_server.rs) |
 | Preferences | The daemon supplies snapshots and accepts validated per-key changes and revisioned preset operations. | [Preference server](../../../rust/local-ipc/src/preference_server.rs) |
 | Controls | One typed command and outcome per request. Firmware commands go through the machine authority. | [Control channel](../../../rust/local-ipc/src/controls.rs) |

@@ -48,7 +48,7 @@ fn development_root() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Local AppData is unavailable"))?;
     let root = app_data
         .join("Koba Production")
-        .join("Koba PC Manager Rust Development");
+        .join("PC Manager Development");
     fs::create_dir_all(&root)?;
     root.canonicalize()
 }

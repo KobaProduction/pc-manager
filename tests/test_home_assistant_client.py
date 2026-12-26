@@ -21,7 +21,7 @@ from cryptography.x509.oid import NameOID
 
 
 MODULE_PATH = (
-    Path(__file__).resolve().parents[1] / "custom_components" / "redmibook_manager" / "client.py"
+    Path(__file__).resolve().parents[1] / "custom_components" / "pc_manager" / "client.py"
 )
 SPEC = spec_from_file_location("pc_manager_test_client", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
@@ -86,15 +86,12 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
         self.socket = None
         self.result = "confirmed"
         self.redirect = False
-        self.legacy_only = False
-        self.legacy_requests = 0
         self.redirect_received = False
         self.pair_requests = []
         self.interrupt_handshake = False
         app = web.Application()
         app.router.add_get("/pc-manager/v1", self._serve)
         app.router.add_get("/pc-manager/v1/pair", self._pair)
-        app.router.add_get("/redmibook/v1", self._legacy)
         app.router.add_get("/unexpected", self._unexpected)
         runner = web.AppRunner(app)
         await runner.setup()
@@ -105,10 +102,6 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
         self.url = CLIENT.endpoint("127.0.0.1", runner.addresses[0][1])
         self.session = ClientSession(middlewares=(CLIENT.reject_redirect,))
         self.addAsyncCleanup(self.session.close)
-
-    async def _legacy(self, request):
-        self.legacy_requests += 1
-        return await self._serve(request)
 
     async def _unexpected(self, request):
         self.redirect_received = True
@@ -130,8 +123,6 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
         return socket
 
     async def _serve(self, request):
-        if self.legacy_only and request.path == "/pc-manager/v1":
-            raise web.HTTPNotFound
         if self.redirect:
             raise web.HTTPFound("/unexpected")
         socket = web.WebSocketResponse()
@@ -322,40 +313,6 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
         await paired.connect(DEVICE_ID)
         self.assertEqual(paired.snapshot.data["volume"], 50)
 
-    def _pinned_client(self, token=TOKEN):
-        der = ssl.PEM_cert_to_DER_cert(self.trusted_ca)
-        client = CLIENT.LaptopClient(self.session, self.url, token, Fingerprint(sha256(der).digest()))
-        self.addAsyncCleanup(client.disconnect)
-        return client
-
-    async def test_pinned_migration_accepts_hardware_id_once(self):
-        old_id = sha256(b"old-profile").hexdigest()
-        client = self._pinned_client()
-        await client.connect(old_id, migrate=True)
-        self.assertEqual(client.identity.device_id, DEVICE_ID)
-        self.assertIsNotNone(client.snapshot)
-        self.assertFalse(client.legacy_host)
-        await client.disconnect()
-        with self.assertRaises(CLIENT.InvalidProtocol):
-            await client.connect(old_id)
-        with self.assertRaises(CLIENT.InvalidProtocol):
-            await self._client().connect(old_id, migrate=True)
-        with self.assertRaises(CLIENT.AuthenticationFailed):
-            await self._pinned_client("z" * 43).connect(old_id, migrate=True)
-        self.assertEqual(self.legacy_requests, 0)
-
-    async def test_old_host_keeps_the_old_identity_check_until_upgrade(self):
-        self.legacy_only = True
-        client = self._pinned_client()
-        await client.connect(DEVICE_ID, migrate=True)
-        self.assertTrue(client.legacy_host)
-        await client.disconnect()
-        with self.assertRaises(CLIENT.InvalidProtocol):
-            await client.connect("b" * 64, migrate=True)
-        with self.assertRaises(CLIENT.ConnectionFailed):
-            await client.connect(DEVICE_ID)
-        self.assertEqual(self.legacy_requests, 2)
-
     async def test_one_time_code_is_exchanged_only_after_verifying_tls(self):
         wrong = CLIENT.LaptopClient(self.session, self.url, "", Fingerprint(b"\x01" * 32))
         with self.assertRaises(CLIENT.AuthenticationFailed):
@@ -389,6 +346,39 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             with suppress(asyncio.CancelledError, CLIENT.ConnectionFailed):
                 await task
+
+
+PRESETS_SPEC = spec_from_file_location("pc_manager_presets", MODULE_PATH.with_name("presets.py"))
+PRESETS = module_from_spec(PRESETS_SPEC)
+sys.modules[PRESETS_SPEC.name] = PRESETS
+PRESETS_SPEC.loader.exec_module(PRESETS)
+
+
+class PresetSelectionTest(unittest.TestCase):
+    def selection(self, current):
+        rows = [
+            {"id": "power/main", "name": "Balanced", "default_title": 4},
+            {"id": "user/manual", "name": "manual"},
+        ]
+        snapshot = CLIENT.Snapshot("test", 1, {"preset": current}, {"presets": rows}, {})
+        return PRESETS.PresetSelection.from_snapshot(snapshot)
+
+    def test_mixed_state_is_display_only_and_cannot_mask_a_user_preset(self):
+        mixed = self.selection(None)
+        self.assertEqual(mixed.current, "manual")
+        self.assertIn(mixed.current, mixed.options)
+        self.assertIsNone(mixed.command_id("manual"))
+        self.assertEqual(mixed.command_id("balanced"), "power/main")
+        user = self.selection("user/manual")
+        self.assertNotEqual(user.current, mixed.current)
+        self.assertEqual(user.command_id(user.current), "user/manual")
+
+    def test_matching_plan_removes_manual_and_missing_data_is_not_manual(self):
+        match = self.selection("power/main")
+        self.assertEqual(match.current, "balanced")
+        self.assertNotIn("manual", match.options)
+        self.assertIsNone(self.selection("removed").current)
+        self.assertIsNone(PRESETS.PresetSelection.from_snapshot(None).current)
 
 
 if __name__ == "__main__":

@@ -137,7 +137,6 @@ impl Default for TraySections {
 #[must_use]
 pub fn battery_interval(value: u16) -> Option<u16> {
     match value {
-        5 => Some(5000),
         100 | 1000 | 5000 => Some(value),
         _ => None,
     }

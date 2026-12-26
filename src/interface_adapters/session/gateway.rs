@@ -327,7 +327,7 @@ impl Gateway {
             &crate::entropy::OsEntropy,
             Instant::now(),
         )?;
-        Ok(format!("rmb2.{secret}.{fingerprint}"))
+        Ok(format!("pcm2.{secret}.{fingerprint}"))
     }
 
     fn consume_ticket(&self, observed: &str) -> Option<u64> {

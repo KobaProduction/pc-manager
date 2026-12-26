@@ -2,9 +2,6 @@
 #[path = "../../infrastructure/maintenance/com.rs"]
 mod com;
 #[cfg(windows)]
-#[path = "../../infrastructure/maintenance/firewall.rs"]
-mod firewall;
-#[cfg(windows)]
 #[path = "../../infrastructure/maintenance/install.rs"]
 mod install;
 #[cfg(windows)]

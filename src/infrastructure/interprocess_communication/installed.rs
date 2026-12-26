@@ -77,32 +77,13 @@ pub fn machine_policy_directory() -> io::Result<PathBuf> {
 }
 
 fn data_root(folder: &GUID) -> io::Result<PathBuf> {
-    let vendor = known_folder(folder)?.join("Koba Production");
-    select_data_root(&vendor)
-}
-
-/// Data roots visible to this installation, in separate Windows security contexts.
-/// # Errors
-/// Returns an error when Windows cannot locate either known folder.
-pub fn installation_data_roots() -> io::Result<[PathBuf; 2]> {
-    Ok([
-        data_root(&FOLDERID_LocalAppData)?,
-        data_root(&FOLDERID_ProgramData)?,
-    ])
-}
-
-// Other accounts may still have profiles from before the machine-wide upgrade.
-fn select_data_root(vendor: &std::path::Path) -> io::Result<PathBuf> {
-    let current = vendor.join("PC Manager");
-    let previous = vendor.join("Redmibook Manager");
-    if !current.try_exists()? && previous.try_exists()? {
-        return Ok(previous);
-    }
-    Ok(current)
+    Ok(known_folder(folder)?
+        .join("Koba Production")
+        .join("PC Manager"))
 }
 
 /// # Errors
-/// Fails when Windows cannot locate the 64-bit program files directory.
+/// Returns an error when Windows cannot locate the 64-bit program files directory.
 pub fn installation_root() -> io::Result<PathBuf> {
     Ok(program_files_vendor()?.join("PC Manager"))
 }
@@ -168,23 +149,5 @@ impl Drop for ShellPath {
     fn drop(&mut self) {
         // CoTaskMemFree accepts a null pointer on failed lookups.
         unsafe { CoTaskMemFree(self.0.cast()) }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn existing_profile_is_reused_and_fresh_profiles_use_current_name() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let current = dir.path().join("PC Manager");
-        let previous = dir.path().join("Redmibook Manager");
-        assert_eq!(select_data_root(dir.path())?, current);
-        std::fs::create_dir(&previous)?;
-        assert_eq!(select_data_root(dir.path())?, previous);
-        std::fs::create_dir(&current)?;
-        assert_eq!(select_data_root(dir.path())?, current);
-        Ok(())
     }
 }

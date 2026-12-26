@@ -23,21 +23,16 @@ use windows_sys::Win32::{
 mod payload_swap;
 use payload_swap::Swap;
 
-#[path = "upgrade.rs"]
-mod upgrade;
-use upgrade::Upgrade;
-
 pub fn install() -> io::Result<()> {
     let (root, stage) = staging()?;
     let _transaction = maintenance_lock("Transaction")?;
     let stage = stage.join("bin");
     let identity = payload::verify(&stage)?;
     let mut previous = Previous::open(&root)?;
-    previous.detect_upgrade(&root)?;
     let mut swap = Swap::new(&root)?;
     let result = (|| {
         previous.quiesce()?;
-        previous.park(&mut swap, &root)?;
+        swap.park(&root)?;
         swap.activate(&stage, &root)?;
         previous.register(root.join("bin"), &identity)
     })();
@@ -241,7 +236,6 @@ struct Previous {
     task_before: Option<BSTR>,
     group: restart::Group,
     touched: bool,
-    upgrade: Option<Upgrade>,
 }
 
 impl Previous {
@@ -256,43 +250,15 @@ impl Previous {
             task_before,
             group,
             touched: false,
-            upgrade: None,
         })
     }
 
-    fn detect_upgrade(&mut self, root: &Path) -> io::Result<()> {
-        self.upgrade = Upgrade::detect(root)?;
-        if self.upgrade.is_some()
-            && (self.machine_before.is_some()
-                || self.task_before.is_some()
-                || !payload::movable(root)?.is_empty())
-        {
-            return Err(io::Error::other(
-                "both current and previous installations exist",
-            ));
-        }
-        Ok(())
-    }
-
-    fn park(&mut self, swap: &mut Swap, root: &Path) -> io::Result<()> {
-        match &mut self.upgrade {
-            Some(upgrade) => upgrade.park(swap),
-            None => swap.park(root),
-        }
-    }
-
     fn register(&self, bin: PathBuf, identity: &BuildIdentity) -> io::Result<()> {
-        let before = self
-            .machine_before
-            .as_ref()
-            .or_else(|| self.upgrade.as_ref().map(|upgrade| &upgrade.before));
+        let before = self.machine_before.as_ref();
         let machine_running = self.runtime.machine.register(&bin, identity, before)?;
         self.runtime.task.register(&bin)?;
         if self.runtime.task.start_console_session()? {
             wait_for_session(bin, machine_running)?;
-        }
-        if let Some(upgrade) = &self.upgrade {
-            upgrade.retire()?;
         }
         Ok(())
     }
@@ -323,8 +289,7 @@ impl Previous {
         let machine = self.runtime.machine.restore(self.machine_before.as_ref());
         let task = self.runtime.task.restore(self.task_before.as_ref());
         let apps = self.group.restore();
-        let upgrade = self.upgrade.as_mut().map_or(Ok(()), Upgrade::restore);
-        machine.and(task).and(apps).and(upgrade)
+        machine.and(task).and(apps)
     }
 }
 

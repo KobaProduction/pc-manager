@@ -61,10 +61,7 @@ impl Host {
     }
 
     pub fn snapshot(&self, bin: &Path) -> io::Result<Option<Previous>> {
-        self.snapshot_binary(bin.join(BINARY))
-    }
-
-    pub fn snapshot_binary(&self, binary: PathBuf) -> io::Result<Option<Previous>> {
+        let binary = bin.join(BINARY);
         let Some(service) = self.service()? else {
             return Ok(None);
         };
@@ -87,20 +84,6 @@ impl Host {
             stop(&service)?;
         }
         Ok(())
-    }
-
-    pub fn resume(&self, previous: &Previous) -> io::Result<()> {
-        if !previous.running {
-            return Ok(());
-        }
-        let service = self
-            .service()?
-            .ok_or_else(|| io::Error::other("previous service disappeared"))?;
-        let status = service.query_status().map_err(io::Error::other)?;
-        if status.current_state == ServiceState::Stopped {
-            service.start::<&str>(&[]).map_err(io::Error::other)?;
-        }
-        wait(&service, ServiceState::Running)
     }
 
     pub fn restart_existing(&self) -> io::Result<()> {

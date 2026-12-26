@@ -1,7 +1,5 @@
 """Separate firmware and OS power selectors."""
 
-from collections import Counter
-
 from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -9,12 +7,12 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
 from .entity import RemoteEntity, add_supported
+from .presets import MANUAL, PresetSelection
 from .runtime import PCManagerEntry
 
 PARALLEL_UPDATES = 0
 PROFILES = ("quiet", "balanced", "performance")
 CHARGE_LIMITS = {"80%": 80, "100%": 100}
-PRESET_TITLES = {2: "economy", 3: "performance", 4: "balanced"}
 
 
 async def async_setup_entry(
@@ -33,7 +31,7 @@ async def async_setup_entry(
 
 
 class FirmwareProfile(RemoteEntity, SelectEntity):
-    """Qualified RedmiBook firmware profile."""
+    """Supported firmware performance profile."""
 
     _attr_options = list(PROFILES)
     _attr_icon = "mdi:speedometer"
@@ -118,33 +116,27 @@ class PowerPreset(RemoteEntity, SelectEntity):
 
     _attr_icon = "mdi:tune-variant"
 
-    def _presets(self) -> dict[str, str]:
-        snapshot = self.runtime.client.snapshot
-        if snapshot is None or not isinstance(rows := snapshot.capabilities.get("presets"), list):
-            return {}
-        labels = {}
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            identifier, name, caption = row.get("id"), row.get("name"), row.get("default_title")
-            if isinstance(identifier, str) and 0 < len(identifier) <= 129 and isinstance(name, str):
-                title = PRESET_TITLES.get(caption) if type(caption) is int else None
-                labels[identifier] = title or name or identifier
-        counts = Counter(labels.values())
-        return {key: f"{label} ({key})" if counts[label] > 1 else label for key, label in labels.items()}
+    @property
+    def _selection(self) -> PresetSelection:
+        return PresetSelection.from_snapshot(self.runtime.client.snapshot)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._selection.current is not None
 
     @property
     def options(self) -> list[str]:
-        return list(self._presets().values())
+        return self._selection.options
 
     @property
     def current_option(self) -> str | None:
-        identifier = self.observed(self.key)
-        return self._presets().get(identifier) if isinstance(identifier, str) else None
+        return self._selection.current
 
     async def async_select_option(self, option: str) -> None:
-        for identifier, label in self._presets().items():
-            if option == label:
-                await self.request(self.key, "preset.apply", id=identifier)
-                return
-        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_option")
+        selection = self._selection
+        if option == MANUAL and selection.current == MANUAL:
+            return
+        identifier = selection.command_id(option)
+        if identifier is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_option")
+        await self.request(self.key, "preset.apply", id=identifier)
