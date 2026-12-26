@@ -88,13 +88,13 @@ impl Resident {
                 signal = tokio::signal::ctrl_c() => signal,
             }
         };
-        lifecycle::with_writer(self.authority, work).await
+        lifecycle::with_writer(self.authority, Box::pin(work)).await
     }
 }
 
 struct Devices {
     metrics: watch::Sender<Projection>,
-    devices: DeviceServer,
+    server: DeviceServer,
     observations: Observations,
     control: ControlServer,
     actor: Actions,
@@ -113,10 +113,10 @@ impl Devices {
         let identity = &runtime.identity;
         let (invalidate, invalidations) = mpsc::channel(1);
         let (commands, jobs) = mpsc::channel(8);
-        let (devices, observations) = bind_observations(runtime, state)?;
+        let (server, observations) = bind_observations(runtime, state)?;
         Ok(Self {
             metrics: watch::Sender::new(Projection::default()),
-            devices,
+            server,
             observations,
             control: ControlServer::bind(endpoint, identity.clone(), commands.clone())?,
             actor: Actions::new(jobs, identity.clone(), invalidate.clone()),
@@ -129,7 +129,7 @@ impl Devices {
 
     async fn run(self) -> io::Result<()> {
         tokio::select! {
-            result = self.devices.run() => result,
+            result = self.server.run() => result,
             result = self.observations.run() => result,
             result = self.control.run() => result,
             result = self.actor.run() => result,
@@ -203,9 +203,9 @@ impl Integrations {
         let remote = remote::Host::bind(binding)?;
         Ok(Self {
             remote,
-            devices,
-            projected,
             catalog,
+            projected,
+            devices,
         })
     }
 

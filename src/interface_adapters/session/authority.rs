@@ -23,11 +23,9 @@ pub struct Authority<R: ::application::session::authority_repository::AuthorityR
     integrations: Option<crate::integration_command::IntegrationChannel>,
     catalog: Option<watch::Receiver<PresetContext>>,
     preset_context: PresetContext,
-    #[cfg(windows)]
     reset_charge: Option<ChargeReset>,
 }
 
-#[cfg(windows)]
 use crate::charge_reset::ChargeReset;
 
 use crate::integration_command::{IntegrationMutation, IntegrationUpdate};
@@ -53,7 +51,6 @@ impl<R: ::application::session::authority_repository::AuthorityRepository> Autho
             integrations: None,
             catalog: None,
             preset_context: PresetContext::default(),
-            #[cfg(windows)]
             reset_charge: None,
         };
         (result, state, publish_changes)
@@ -150,7 +147,6 @@ impl<R: ::application::session::authority_repository::AuthorityRepository> Autho
         if self.store.snapshot().revision != revision {
             return Err(io::Error::other("settings changed before reset"));
         }
-        #[cfg(windows)]
         if let Some(reset) = &self.reset_charge {
             reset.confirm().await?;
         }

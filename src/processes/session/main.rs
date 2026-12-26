@@ -15,7 +15,7 @@ mod battery_sampling;
 #[cfg(windows)]
 #[path = "../../infrastructure/session/brightness.rs"]
 mod brightness;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "../../infrastructure/session/charge_reset.rs"]
 mod charge_reset;
 #[cfg(any(windows, target_os = "linux"))]

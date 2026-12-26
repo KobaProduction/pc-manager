@@ -1,13 +1,11 @@
 use std::io;
 use tokio::sync::{mpsc, watch};
 
-#[cfg(windows)]
 pub(crate) struct ChargeReset {
     pub(crate) devices: watch::Receiver<domain::DeviceSnapshot>,
     pub(crate) commands: mpsc::Sender<interprocess_communication::controls::ControlJob>,
 }
 
-#[cfg(windows)]
 impl ChargeReset {
     pub(crate) async fn confirm(&self) -> io::Result<()> {
         use domain::{

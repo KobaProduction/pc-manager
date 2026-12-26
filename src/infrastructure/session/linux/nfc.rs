@@ -71,7 +71,7 @@ impl Bus {
             .read(true)
             .write(true)
             .open(path)
-            .map_err(status)?;
+            .map_err(|error| status(&error))?;
         claim(&file, address)?;
         Ok(Self { file, address })
     }
@@ -81,7 +81,7 @@ fn discover_tag() -> Result<PathBuf, Status> {
     let entries = match fs::read_dir("/sys/bus/i2c/devices") {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Status::Absent),
-        Err(error) => return Err(status(error)),
+        Err(error) => return Err(status(&error)),
     };
     let mut tags = entries
         .filter_map(Result::ok)
@@ -107,7 +107,7 @@ impl TagMemory for Bus {
             unsafe { libc::ioctl(self.file.as_raw_fd(), I2C_RDWR, &raw const request) };
         match transferred {
             2 => Ok(()),
-            value if value < 0 => Err(status(io::Error::last_os_error())),
+            value if value < 0 => Err(status(&io::Error::last_os_error())),
             _ => Err(Status::Failed),
         }
     }
@@ -116,7 +116,7 @@ impl TagMemory for Bus {
         match (&self.file).write(input) {
             Ok(count) if count == input.len() => Ok(()),
             Ok(_) => Err(Status::UnknownOutcome),
-            Err(error) => Err(status(error)),
+            Err(error) => Err(status(&error)),
         }
     }
 
@@ -162,10 +162,10 @@ fn claim(file: &File, address: u16) -> Result<(), Status> {
     // I2C_SLAVE respects kernel ownership of the qualified address.
     unsafe {
         if libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) != 0 {
-            return Err(status(io::Error::last_os_error()));
+            return Err(status(&io::Error::last_os_error()));
         }
         if libc::ioctl(fd, I2C_SLAVE, libc::c_ulong::from(address)) != 0 {
-            return Err(status(io::Error::last_os_error()));
+            return Err(status(&io::Error::last_os_error()));
         }
     }
     Ok(())
@@ -214,7 +214,7 @@ fn read(path: &Path, file: &str) -> Option<String> {
         .map(|value| value.trim().to_owned())
 }
 
-fn status(error: io::Error) -> Status {
+fn status(error: &io::Error) -> Status {
     match error.raw_os_error() {
         Some(libc::EACCES | libc::EPERM) => Status::Denied,
         Some(libc::EBUSY | libc::EAGAIN) => Status::Busy,

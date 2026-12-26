@@ -85,7 +85,7 @@ pub fn battery() -> Observation<BatteryTelemetry> {
         }
         Err(_) => return Observation::Unavailable,
     };
-    let Some((packs, online)) = supplies_state(supplies) else {
+    let Some(Supplies { packs, online }) = supplies_state(supplies) else {
         return Observation::Unavailable;
     };
     let path = match packs.as_slice() {
@@ -96,7 +96,12 @@ pub fn battery() -> Observation<BatteryTelemetry> {
     Observation::Ready(telemetry(path, online))
 }
 
-fn supplies_state(supplies: fs::ReadDir) -> Option<(Vec<std::path::PathBuf>, Option<bool>)> {
+struct Supplies {
+    packs: Vec<std::path::PathBuf>,
+    online: Option<bool>,
+}
+
+fn supplies_state(supplies: fs::ReadDir) -> Option<Supplies> {
     let mut packs = Vec::new();
     let mut online = None;
     for supply in supplies {
@@ -110,7 +115,7 @@ fn supplies_state(supplies: fs::ReadDir) -> Option<(Vec<std::path::PathBuf>, Opt
             online = Some(online.unwrap_or(false) || value);
         }
     }
-    Some((packs, online))
+    Some(Supplies { packs, online })
 }
 
 fn telemetry(path: &Path, online: Option<bool>) -> BatteryTelemetry {
