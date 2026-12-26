@@ -1,0 +1,51 @@
+"""Koba PC Manager integration for Home Assistant."""
+
+import ssl
+
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+
+from .client import AuthenticationFailed, ConnectionFailed
+from .runtime import PCManagerEntry, make_runtime
+
+PLATFORMS = (
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.MEDIA_PLAYER,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: PCManagerEntry) -> bool:
+    """Authenticate and create the device's entities."""
+    try:
+        runtime = await make_runtime(hass, entry.data)
+    except (ValueError, ssl.SSLError) as err:
+        raise ConfigEntryNotReady("Invalid Koba PC Manager TLS configuration") from err
+    try:
+        await runtime.connect(entry)
+        entry.runtime_data = runtime
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        runtime.start(entry)
+    except AuthenticationFailed as err:
+        await runtime.close()
+        raise ConfigEntryAuthFailed("Koba PC Manager denied access") from err
+    except ConnectionFailed as err:
+        await runtime.close()
+        raise ConfigEntryNotReady("Could not connect to Koba PC Manager") from err
+    except BaseException:
+        await runtime.close()
+        raise
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: PCManagerEntry) -> bool:
+    """Unload the device and close the local push session."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    await entry.runtime_data.close()
+    return True

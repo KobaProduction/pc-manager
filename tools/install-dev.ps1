@@ -20,12 +20,12 @@ $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(2))
 try { $null = $setup.WaitForExitAsync($deadline.Token).GetAwaiter().GetResult() }
 finally { $deadline.Dispose() }
 if ($setup.ExitCode -ne 0) { throw "Installer failed with exit code $($setup.ExitCode)." }
-$installedBin = Join-Path $env:ProgramW6432 'Koba Production/Redmibook Manager/bin'
-$probePath = Join-Path ([IO.Path]::GetTempPath()) "Redmibook-dev-$([guid]::NewGuid().ToString('N')).json"
+$installedBin = Join-Path $env:ProgramW6432 'Koba Production/PC Manager/bin'
+$probePath = Join-Path ([IO.Path]::GetTempPath()) "PC-Manager-dev-$([guid]::NewGuid().ToString('N')).json"
 try {
     Write-Host 'Checking installed session/core compatibility...'
     $outputArgument = '"' + $probePath + '"'
-    $probe = Start-Process -FilePath (Join-Path $installedBin 'koba-session.exe') -ArgumentList @('--probe-installed', $outputArgument) -WindowStyle Hidden -PassThru
+    $probe = Start-Process -FilePath (Join-Path $installedBin 'pc-manager-session.exe') -ArgumentList @('--probe-installed', $outputArgument) -WindowStyle Hidden -PassThru
     $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(15))
     try { $null = $probe.WaitForExitAsync($deadline.Token).GetAwaiter().GetResult() }
     finally { $deadline.Dispose() }
@@ -37,7 +37,7 @@ try {
     }
     Write-Host "Installed $($health.sessionVersion); session/core compatible."
     if ($OpenManager) {
-        Start-Process -FilePath (Join-Path $installedBin 'koba-manager.exe') -WindowStyle Normal
+        Start-Process -FilePath (Join-Path $installedBin 'pc-manager.exe') -WindowStyle Normal
     }
 }
 finally { Remove-Item -LiteralPath $probePath -ErrorAction SilentlyContinue }

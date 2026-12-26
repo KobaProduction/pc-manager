@@ -67,7 +67,7 @@ jobs:
             ip link set lo up
             exec runuser -u "$1" -- "$2" "$3" --bin-directory "$4"
           ' sh "$(id -un)" "$(command -v python)" "$PWD/tests/test_rust_hacs_pairing.py" \
-            "$payload/usr/lib/koba-pc-manager"
+            "$payload/usr/lib/pc-manager"
       - name: Upload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -124,15 +124,6 @@ jobs:
           PY
           version="$(sed -n '1p' release-identity.txt)"
           tag="$(sed -n '2p' release-identity.txt)"
-          if [[ "$GITHUB_REPOSITORY" == 'KobaProduction/redmibook-manager' ]]; then
-            # Installed clients expect the old asset names until the bridge release.
-            for suffix in 'x86_64.exe' 'Linux-x86_64.deb'; do
-              current="packages/KobaPCManager-$version-${suffix#Linux-}"
-              legacy="packages/RedmibookManager-$version-$suffix"
-              cp -- "$current" "$legacy"
-              cp -- "$current.identity.json" "$legacy.identity.json"
-            done
-          fi
           (cd packages && sha256sum ./* > ../SHA256SUMS.txt)
           mv SHA256SUMS.txt packages/
           printf 'Unsigned build.\n\nSource commit: %s\n' "$GITHUB_SHA" > release-notes.txt

@@ -13,8 +13,8 @@ from tempfile import TemporaryDirectory
 from aiohttp import ClientSession, Fingerprint
 from yarl import URL
 
-HOST = URL('wss://127.0.0.1:29171/redmibook/v1')
-module = Path(__file__).resolve().parents[1] / 'custom_components/redmibook_manager/client.py'
+HOST = URL('wss://127.0.0.1:29171/pc-manager/v1')
+module = Path(__file__).resolve().parents[1] / 'custom_components/pc_manager/client.py'
 spec = spec_from_file_location('koba_acceptance_hacs_client', module)
 assert spec is not None and spec.loader is not None
 HACS = module_from_spec(spec)
@@ -70,7 +70,7 @@ async def wait_ready(endpoint, identity):
 async def check(base, binaries):
     identity = json.loads((binaries / 'build-identity.json').read_text(encoding='utf-8'))
     data = base / 'data'
-    settings = data / 'Koba Production' / 'Redmibook Manager' / 'settings.json'
+    settings = data / 'Koba Production' / 'PC Manager' / 'settings.json'
     settings.parent.mkdir(parents=True, mode=0o700)
     settings.write_text(json.dumps({'schema': 1, 'revision': 1, 'ui': {
         'homeAssistant': {'enabled': True, 'port': 29171, 'read': True},
@@ -78,9 +78,9 @@ async def check(base, binaries):
     }}), encoding='utf-8')
     runtime = base / 'run'
     runtime.mkdir(mode=0o700)
-    endpoint = runtime / 'koba-pc-manager' / 'koba-pc.session.Integration.v1'
+    endpoint = runtime / 'pc-manager' / 'koba-pc.session.Integration.v1'
     env = dict(os.environ, XDG_DATA_HOME=str(data), XDG_RUNTIME_DIR=str(runtime))
-    process = await asyncio.create_subprocess_exec(binaries / 'koba-session', '--resident', env=env)
+    process = await asyncio.create_subprocess_exec(binaries / 'pc-manager-session', '--resident', env=env)
     try:
         await wait_ready(endpoint, identity)
 
@@ -107,7 +107,7 @@ async def check(base, binaries):
                 await process.wait()
             second.close()
             await second.wait_closed()
-            process = await asyncio.create_subprocess_exec(binaries / 'koba-session', '--resident', env=env)
+            process = await asyncio.create_subprocess_exec(binaries / 'pc-manager-session', '--resident', env=env)
             await wait_ready(endpoint, identity)
             async with ClientSession() as session:
                 client = HACS.LaptopClient(session, HOST, token, current_tls)
@@ -155,7 +155,7 @@ async def expect_observations(client):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bin-directory', type=Path, default=Path('/usr/lib/koba-pc-manager'))
+    parser.add_argument('--bin-directory', type=Path, default=Path('/usr/lib/pc-manager'))
     args = parser.parse_args()
     with TemporaryDirectory(prefix='koba-pair-') as scratch:
         asyncio.run(asyncio.wait_for(check(Path(scratch), args.bin_directory.resolve()), 35))

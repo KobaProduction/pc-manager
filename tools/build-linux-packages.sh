@@ -21,35 +21,34 @@ python3 "$root/tools/git-version.py" --source "$root" > "$stage/identity.json"
 version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["identity"]["version"])' "$stage/identity.json")
 suffix=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["identity"]["packageSuffix"])' "$stage/identity.json")
 rpm_release=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["identity"]["packageSuffix"]; print("0."+p.rsplit("-",1)[-1] if p else "1")' "$stage/identity.json")
-artifact="KobaPCManager-$version-$arch$suffix"
+artifact="PCManager-$version-$arch$suffix"
 payload="$stage/payload"
-runtime="$payload/usr/lib/koba-pc-manager"
-install -d "$runtime" "$payload/usr/bin" "$payload/usr/share/doc/koba-pc-manager"
-for binary in koba-manager koba-core koba-session koba-tray koba-maintenance; do
+runtime="$payload/usr/lib/pc-manager"
+install -d "$runtime" "$payload/usr/bin" "$payload/usr/share/doc/pc-manager"
+for binary in pc-manager pc-manager-core pc-manager-session pc-manager-tray pc-manager-maintenance; do
     install -m755 "$target/release/$binary" "$runtime/$binary"
 done
 python3 -c 'import json,sys; data=json.load(open(sys.argv[1]))["identity"]; data["runtime"]="rust"; print(json.dumps(data,separators=(",",":")))' \
     "$stage/identity.json" > "$runtime/build-identity.json"
-ln -s ../lib/koba-pc-manager/koba-manager "$payload/usr/bin/koba-pc-manager"
-ln -s koba-pc-manager "$payload/usr/bin/redmibook-manager"
+ln -s ../lib/pc-manager/pc-manager "$payload/usr/bin/pc-manager"
 install -m755 packaging/linux/start-session packaging/linux/package-lifecycle "$runtime/"
-install -Dm644 LICENSE "$payload/usr/share/doc/koba-pc-manager/copyright"
+install -Dm644 LICENSE "$payload/usr/share/doc/pc-manager/copyright"
 triple=$(rustc -vV | sed -n 's/^host: //p')
 cargo metadata --locked --format-version 1 --filter-platform "$triple" > "$stage/cargo-metadata.json"
-python3 tools/package-rust-notices.py "$stage/cargo-metadata.json" "$payload/usr/share/doc/koba-pc-manager/third-party-notices.txt"
+python3 tools/package-rust-notices.py "$stage/cargo-metadata.json" "$payload/usr/share/doc/pc-manager/third-party-notices.txt"
 install -Dm644 packaging/linux/production.koba.PCManager.desktop "$payload/usr/share/applications/production.koba.PCManager.desktop"
-install -Dm644 packaging/linux/koba-pc-manager-autostart.desktop "$payload/etc/xdg/autostart/koba-pc-manager.desktop"
+install -Dm644 packaging/linux/pc-manager-autostart.desktop "$payload/etc/xdg/autostart/pc-manager.desktop"
 install -Dm644 assets/app-icon.svg "$payload/usr/share/icons/hicolor/scalable/apps/production.koba.PCManager.svg"
-install -Dm644 packaging/linux/koba-pc-manager-core.service "$payload/usr/lib/systemd/system/koba-pc-manager-core.service"
-install -Dm644 packaging/linux/koba-pc-manager-session.service "$payload/usr/lib/systemd/user/koba-pc-manager-session.service"
+install -Dm644 packaging/linux/pc-manager-core.service "$payload/usr/lib/systemd/system/pc-manager-core.service"
+install -Dm644 packaging/linux/pc-manager-session.service "$payload/usr/lib/systemd/user/pc-manager-session.service"
 
 build_deb() {
     deb="$stage/deb"
     cp -a "$payload" "$deb"
-    printf '%s\n' deb > "$deb/usr/lib/koba-pc-manager/package-format"
+    printf '%s\n' deb > "$deb/usr/lib/pc-manager/package-format"
     install -d "$deb/DEBIAN"
     cat > "$deb/DEBIAN/control" <<EOF
-Package: koba-pc-manager
+Package: pc-manager
 Version: $version${suffix:+~${suffix#-}}
 Architecture: $deb_arch
 Maintainer: Koba Production
@@ -59,12 +58,9 @@ Section: utils
 Priority: optional
 Depends: libc6 (>= 2.39), libgcc-s1, libssl3t64, libx11-6, libxcursor1, libxi6, libxrandr2, libxinerama1, libxss1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libegl1, libgl1, systemd, xdg-utils
 Recommends: wireplumber, playerctl, pkexec
-Provides: redmibookmanager
-Conflicts: redmibookmanager
-Replaces: redmibookmanager
 EOF
-    printf '%s\n' '#!/bin/sh' 'set -eu' '[ "$1" != configure ] || /usr/lib/koba-pc-manager/package-lifecycle configure' > "$deb/DEBIAN/postinst"
-    printf '%s\n' '#!/bin/sh' 'set -eu' '[ "$1" != remove ] || /usr/lib/koba-pc-manager/package-lifecycle remove' > "$deb/DEBIAN/prerm"
+    printf '%s\n' '#!/bin/sh' 'set -eu' '[ "$1" != configure ] || /usr/lib/pc-manager/package-lifecycle configure' > "$deb/DEBIAN/postinst"
+    printf '%s\n' '#!/bin/sh' 'set -eu' '[ "$1" != remove ] || /usr/lib/pc-manager/package-lifecycle remove' > "$deb/DEBIAN/prerm"
     printf '%s\n' '#!/bin/sh' 'set -eu' '[ ! -d /run/systemd/system ] || systemctl daemon-reload' > "$deb/DEBIAN/postrm"
     chmod 755 "$deb/DEBIAN/postinst" "$deb/DEBIAN/prerm" "$deb/DEBIAN/postrm"
     dpkg-deb --build --root-owner-group "$deb" "$stage/$artifact.deb"
@@ -74,10 +70,10 @@ build_rpm() {
     top="$stage/rpm"
     mkdir -p "$top/SOURCES"
     printf '%s\n' rpm > "$runtime/package-format"
-    install -m644 packaging/linux/koba-pc-manager.spec "$stage/koba-pc-manager.spec"
+    install -m644 packaging/linux/pc-manager.spec "$stage/pc-manager.spec"
     rpmbuild -bb --define "_topdir $top" --define "koba_payload $payload" \
-        --define "koba_version $version" --define "koba_release $rpm_release" "$stage/koba-pc-manager.spec"
-    cp "$top/RPMS/$arch"/koba-pc-manager-*.rpm "$stage/$artifact.rpm"
+        --define "koba_version $version" --define "koba_release $rpm_release" "$stage/pc-manager.spec"
+    cp "$top/RPMS/$arch"/pc-manager-*.rpm "$stage/$artifact.rpm"
 }
 
 build_deb

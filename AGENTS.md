@@ -38,7 +38,7 @@ This instruction overrides the delegated Reviewer requirement while it remains a
 - **Use the host's built-in code navigation and refactoring tools first.**
   The owner reauthorized Serena for this checkout on 2026-11-02. The dedicated
   launcher is `tools/start-serena.ps1`; project-local `.codex/config.toml` registers
-  `serena_redmibook`. Reuse the owned instance recorded in `.serena/server/instance.json`.
+  `serena_pc_manager`. Reuse the owned instance recorded in `.serena/server/instance.json`.
   In the current Codex environment, use its available built-in tools; do not start,
   initialize or use Serena when these tools already cover the required work.
   Check actual tool availability and capabilities rather than assuming that a product
@@ -100,7 +100,7 @@ This instruction overrides the delegated Reviewer requirement while it remains a
 - The main UI is Koba PC Manager. Settings is one section. Left-clicking tray opens
   its mini-dashboard; right-click opens its menu. Its controls project observed device
   state and use the same qualified application ports as Manager. OSD belongs at the top left.
-- Windows setup is elevated and machine-wide: Program Files/Koba Production/Redmibook Manager.
+- Windows setup is elevated and machine-wide under Program Files/Koba Production/PC Manager.
   Owner-facing installation must use the visible installer wizard, not a silent
   PowerShell/console launcher. Explain components, progress and the next steps;
   follow docs/windows-installation.md. Reserve unattended mode for explicit automation.

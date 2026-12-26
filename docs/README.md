@@ -30,4 +30,4 @@ Technical contracts are maintained in English as the shared source of truth.
   and [test coverage](test-coverage.md).
 
 Implementation details belong to source. Mutable bugs and feature requests belong
-in [Issues](https://github.com/KobaProduction/koba-pc-manager/issues).
+in [Issues](https://github.com/KobaProduction/pc-manager/issues).

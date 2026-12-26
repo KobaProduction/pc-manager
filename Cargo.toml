@@ -1,6 +1,6 @@
 [workspace]
-members = ["rust/core", "rust/domain", "rust/local-ipc", "rust/maintenance", "rust/manager", "rust/session", "rust/tray", "rust/windows-native"]
-default-members = ["rust/manager"]
+members = ["src/application", "src/processes/core", "src/domain", "src/infrastructure/interprocess_communication", "src/processes/maintenance", "src/processes/manager", "src/processes/session", "src/processes/tray", "src/infrastructure/windows_native"]
+default-members = ["src/processes/manager"]
 resolver = "3"
 
 [workspace.package]
@@ -10,10 +10,11 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+application = { path = "src/application" }
 embed-resource = "=3.0.12"
-koba-domain = { path = "rust/domain" }
-koba-local-ipc = { path = "rust/local-ipc" }
-koba-windows-native = { path = "rust/windows-native" }
+domain = { path = "src/domain" }
+interprocess-communication = { path = "src/infrastructure/interprocess_communication" }
+windows-native = { path = "src/infrastructure/windows_native" }
 eframe = { version = "=0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 futures-util = { version = "=0.3.32", default-features = false, features = ["std"] }
 serde = { version = "=1.0.229", features = ["derive"] }

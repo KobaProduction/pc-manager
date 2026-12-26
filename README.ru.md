@@ -23,13 +23,15 @@ Koba PC Manager — нативное приложение на Rust для Windo
 используют системную службу и пользовательский сервис systemd. Обновление сохраняет
 настройки, пресеты и подключения. Фоновая сессия продолжает работу после закрытия окна.
 
-[Релизы](https://github.com/KobaProduction/koba-pc-manager/releases) ·
+[Релизы](https://github.com/KobaProduction/pc-manager/releases) ·
 [Руководство](docs/user-guide.ru.md) · [Что проверено](docs/validation.ru.md)
 
 ## Сборка
 
 Используйте закреплённый Rust, Python 3.12 или новее и зависимости из руководства
-разработчика.
+разработчика. Включите локальные проверки командой
+`git config --local core.hooksPath .githooks`. Команда `python tools/rust-quality.py`
+проверяет [структуру кода Rust](docs/development.md#rust-quality-limits) без сборки приложения.
 
 ```powershell
 # Windows, PowerShell 7

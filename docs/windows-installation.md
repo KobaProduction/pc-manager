@@ -7,13 +7,20 @@ vendor/product subfolders below are our product decision.
 
 | Content | Location | Writer |
 | --- | --- | --- |
-| Executables, read-only resources and licenses | Program Files/Koba Production/Redmibook Manager | Elevated installer/updater only |
-| User settings, including Mi-key bindings and window preferences | LocalAppData/Koba Production/Redmibook Manager/settings.json | That user's resident session daemon only |
-| User logs and cache | LocalAppData/Koba Production/Redmibook Manager/logs and cache | That user's processes |
-| Machine charge policy and write journal | ProgramData/Koba Production/Redmibook Manager/service | LocalService, SYSTEM and administrators |
-| Future service logs | ProgramData/Koba Production/Redmibook Manager/logs | Authorized service and administrators |
+| Executables, read-only resources and licenses | Program Files/Koba Production/PC Manager | Elevated installer/updater only |
+| User settings, including Mi-key bindings and window preferences | LocalAppData/Koba Production/PC Manager/settings.json | That user's resident session daemon only |
+| User logs and cache | LocalAppData/Koba Production/PC Manager/logs and cache | That user's processes |
+| Machine charge policy and write journal | ProgramData/Koba Production/PC Manager/service | LocalService, SYSTEM and administrators |
+| Future service logs | ProgramData/Koba Production/PC Manager/logs | Authorized service and administrators |
 | Temporary files | A unique owned subdirectory of the Windows temporary directory | The creating process |
 | Start-menu shortcuts | Common Programs/Koba PC Manager | Elevated installer |
+
+After stopping the previous runtime, setup renames the installing user's profile
+and the machine policy directory to PC Manager within their respective Windows
+data folders. Existing destinations take precedence and are never overwritten.
+A failed handover reverses completed moves before restarting the old service.
+Other Windows accounts retain access to their original profiles. Settings,
+pairing credentials and firmware policy remain separate from the binary payload.
 
 Typical full roots are C:/Program Files, C:/ProgramData and
 C:/Users/<user>/AppData/Local. They are examples, not paths to hard-code.
@@ -84,8 +91,15 @@ error. Uninstall removes the task. This avoids Windows Explorer's discretionary 
 startup delay, but does not guarantee a fixed startup time under arbitrary system load.
 When the tray starts before the notification area is ready, it keeps its event
 window alive and registers the icon when Explorer announces `TaskbarCreated`.
-Keep the stable product data directory separate from the RedmiBook
-display name so presentation branding does not relocate existing user settings.
+The installed binaries and Windows registrations use the Koba PC Manager name.
+An upgrade from the earlier Koba PC Manager directory verifies the executable
+inventory, service command and scheduled session path before stopping anything.
+Setup rejects a partial registration or conflicting installations. It parks
+only the verified payload and installer files, then checks the replacement
+before retiring the old service and task. A failed replacement restores the
+previous files and registrations. Existing application-specific Windows
+Firewall rules follow the session executable to its new path. Setup preserves
+their scope and action and restores the original path on rollback.
 
 Registration, SCM start/stop and relaunching the exact sign-in command are separate
 acceptance checks from an actual Windows reboot/sign-in. Only mark reboot acceptance

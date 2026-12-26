@@ -12,7 +12,7 @@ if (-not $Foreground) {
         if (-not $owner.CommandLine.Contains($projectRoot)) {
             throw 'Port 8767 belongs to another process/project; it will not be stopped.'
         }
-        Write-Output 'Reusing RedmiBook Manager Serena at http://127.0.0.1:8767/mcp'
+        Write-Output 'Reusing the Koba PC Manager Serena server at http://127.0.0.1:8767/mcp'
         exit 0
     }
     $shellPath = (Get-Process -Id $PID).Path
@@ -44,13 +44,13 @@ if (-not $Foreground) {
 $logDirectory = Join-Path $projectRoot '.serena/server'
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 Start-Transcript -Path (Join-Path $logDirectory "$PID.log") -Force | Out-Null
-$mutex = [Threading.Mutex]::new($false, "Local\RedmibookManager.Serena.$projectHash")
+$mutex = [Threading.Mutex]::new($false, "Local\PCManager.Serena.$projectHash")
 $ownsMutex = $false
 try {
     try { $ownsMutex = $mutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
     if (-not $ownsMutex) {
-        Write-Output 'The shared RedmibookManager Serena server is already running.'
+        Write-Output 'The shared Koba PC Manager Serena server is already running.'
         exit 0
     }
     $serena = (Get-Command serena -ErrorAction Stop).Source
@@ -62,6 +62,7 @@ try {
     if (-not (Test-Path -LiteralPath $editingModePath -PathType Leaf)) {
         throw "Serena editing mode not found: $editingModePath"
     }
+    if ($IsWindows) { $env:RUSTUP_TOOLCHAIN = '1.95.0-x86_64-pc-windows-msvc' }
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
     $env:PYTHONUNBUFFERED = '1'

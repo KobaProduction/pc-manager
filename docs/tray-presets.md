@@ -15,11 +15,11 @@ Long captions elide inside their buttons; hover and accessibility retain full te
 
 ## Feature boundaries
 
-- `rust/domain/src/presets.rs` owns configuration, validation and ordered preflight.
-- `rust/local-ipc/src/presets.rs` maps presets to the preference channel.
-- `rust/session` owns revisioned saves, capability discovery and execution through
+- `src/domain/presets.rs` owns configuration, validation and ordered preflight.
+- `src/infrastructure/interprocess_communication/presets.rs` maps presets to the preference channel.
+- `src/processes/session` owns revisioned saves, capability discovery and execution through
   the qualified device adapters. The Windows adapter supplies the power scheme choices.
-- `rust/manager/src/presets.rs` owns the editor. The dashboard renders the same presets
+- `src/interface_adapters/manager/presets.rs` owns the editor. The dashboard renders the same presets
   and sends execution requests to the session.
 
 New OS/build restrictions enter through the injected capability catalog, not platform

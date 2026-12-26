@@ -1,10 +1,10 @@
 # Built-in NFC tag
 
 The resident session owns NFC observation and checked writes. The Manager is an
-IPC client, so observation continues after it closes. `rust/domain/src/nfc`
-owns the NDEF and Type 5 codecs and the draft rules. `rust/local-ipc/src/nfc.rs`
+IPC client, so observation continues after it closes. `src/domain/nfc`
+owns the NDEF and Type 5 codecs and the draft rules. `src/infrastructure/interprocess_communication/nfc.rs`
 owns the session protocol. The session composes the Windows and Linux transports
-and schedules native work. The editor lives in `rust/manager/src/nfc.rs`.
+and schedules native work. The editor lives in `src/interface_adapters/manager/nfc.rs`.
 
 ## Capability and product boundary
 
@@ -69,7 +69,7 @@ does not write. The encoded draft size is checked against the adapter's exact
 `max_content_size`, including short/extended TLV length and any retained terminator.
 Field-only observations do not reset or repopulate the editor. A changed message
 invalidates its captured expectation; drafts are never silently rebased.
-The framework-independent `koba_domain::nfc::Draft` owns record mutation, opaque
+The framework-independent `domain::nfc::Draft` owns record mutation, opaque
 record/ID preservation, cancellation, conflict detection and write preparation.
 The Manager translates input and results for presentation and owns
 only presentation and modal navigation. There is no parallel single-record write API.

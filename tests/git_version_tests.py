@@ -14,7 +14,7 @@ spec.loader.exec_module(versioning)
 
 class GitVersionTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="redmibook-version-")
+        self.directory = tempfile.TemporaryDirectory(prefix="pc-manager-version-")
         self.addCleanup(self.directory.cleanup)
         self.source = Path(self.directory.name)
         self.git("init", "-q")

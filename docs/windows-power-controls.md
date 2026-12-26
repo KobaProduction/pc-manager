@@ -1,7 +1,7 @@
 # Windows brightness and energy saver
 
 The Windows session owns the brightness and energy-saver adapters in
-`rust/session/src`. Interactive controls and presets use the same session
+`src/infrastructure/session/brightness.rs` and `src/infrastructure/session/energy_saver.rs`. Interactive controls and presets use the same session
 operations. Available controls reflect the qualified capability snapshot.
 
 Brightness uses ROOT/WMI WmiMonitorBrightness and WmiMonitorBrightnessMethods.

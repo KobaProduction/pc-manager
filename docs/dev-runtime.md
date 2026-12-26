@@ -5,12 +5,12 @@ session and Manager accept a matching `build-identity.json`. Use the identity
 from a staging build, or save the `identity` object from `tools/git-version.py`.
 
 ```text
-koba-session --development review <build-identity.json>
-koba-manager --probe-refresh <session-endpoint> <build-identity.json>
-koba-manager --connect <session-endpoint> <build-identity.json> <preferences-endpoint>
-koba-manager --capture <session-endpoint> <build-identity.json> <capture.png>
-koba-manager --capture-layout <session-endpoint> <build-identity.json> <preferences-endpoint> <capture.png> 550 420 [view]
-koba-manager --capture-dashboard <session-endpoint> <build-identity.json> <preferences-endpoint> <capture.png> <x> <y>
+pc-manager-session --development review <build-identity.json>
+pc-manager --probe-refresh <session-endpoint> <build-identity.json>
+pc-manager --connect <session-endpoint> <build-identity.json> <preferences-endpoint>
+pc-manager --capture <session-endpoint> <build-identity.json> <capture.png>
+pc-manager --capture-layout <session-endpoint> <build-identity.json> <preferences-endpoint> <capture.png> 550 420 [view]
+pc-manager --capture-dashboard <session-endpoint> <build-identity.json> <preferences-endpoint> <capture.png> <x> <y>
 ```
 
 The development session prints the endpoints. Pass them explicitly to clients.

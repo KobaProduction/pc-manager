@@ -39,13 +39,13 @@ The setup uses the output of the shared Git identity resolver. The installed
 session probe checks the machine-service and preference-channel handshake.
 
 ```powershell
-$bin = Join-Path $env:ProgramW6432 'Koba Production/Redmibook Manager/bin'
-Start-Process -Wait -FilePath (Join-Path $bin 'koba-session.exe') -ArgumentList '--probe-installed koba-runtime.json'
+$bin = Join-Path $env:ProgramW6432 'Koba Production/PC Manager/bin'
+Start-Process -Wait -FilePath (Join-Path $bin 'pc-manager-session.exe') -ArgumentList '--probe-installed koba-runtime.json'
 Get-Content koba-runtime.json
 ```
 
 For an explicitly opened development window, use
-`koba-manager --connect <session> <build-identity.json> <preferences-endpoint>`.
+`pc-manager --connect <session> <build-identity.json> <preferences-endpoint>`.
 The capture command renders one application frame from a compatible fixture. It
 has a bounded exit when the fixture does not deliver state.
 
@@ -57,11 +57,11 @@ resolver's `identity` object as JSON. Pass an explicit fixture to import
 schema 1 into a fresh profile.
 
 ```powershell
-./target/debug/koba-session.exe --preferences migration-check <build-identity.json> --import <settings-fixture.json>
+./target/debug/pc-manager-session.exe --preferences migration-check <build-identity.json> --import <settings-fixture.json>
 ```
 
 The authority prints its Windows pipe endpoint. Use that endpoint with
-`koba-manager --probe-preferences` and the same identity manifest.
+`pc-manager --probe-preferences` and the same identity manifest.
 The pipe ACL permits the current user and rejects remote clients. The authority
 holds an exclusive profile lease, projects language and theme to peers, and
 preserves unknown fields and stored settings when applying those two keys.
@@ -74,7 +74,7 @@ Start both the Rust device stream and preferences authority with the development
 command. It prints a JSON line with the bound session and preferences endpoints.
 
 ```powershell
-./target/debug/koba-session.exe --development migration-check <build-identity.json>
+./target/debug/pc-manager-session.exe --development migration-check <build-identity.json>
 ```
 
 In another terminal, pass the printed endpoints and the same manifest to the
@@ -82,8 +82,8 @@ Rust Manager. The refresh probe waits for a new native read and its correlated
 acknowledgement.
 
 ```powershell
-./target/debug/koba-manager.exe --probe-refresh <session> <build-identity.json>
-./target/debug/koba-manager.exe --connect <session> <build-identity.json> <preferences>
+./target/debug/pc-manager.exe --probe-refresh <session> <build-identity.json>
+./target/debug/pc-manager.exe --connect <session> <build-identity.json> <preferences>
 ```
 
 The development session keeps one battery sampler running on a worker. Windows
@@ -96,7 +96,7 @@ The read-only battery probe runs the native Windows queries on a worker and
 prints the resulting device observation.
 
 ```powershell
-./target/debug/koba-session.exe --probe-battery
+./target/debug/pc-manager-session.exe --probe-battery
 ```
 
 ## Isolated Windows machine process
@@ -107,10 +107,10 @@ client verifies the OS-reported pipe server PID against Windows Service Control
 Manager. Both paths check protocol and build identity for firmware diagnostics.
 
 ```powershell
-./target/debug/koba-core.exe --development <build-identity.json>
-./target/debug/koba-core.exe --profile-development <pid> <build-identity.json>
-./target/debug/koba-core.exe --firmware-development <pid> <build-identity.json>
-./target/debug/koba-session.exe --development migration-check <build-identity.json> --machine-process <pid>
+./target/debug/pc-manager-core.exe --development <build-identity.json>
+./target/debug/pc-manager-core.exe --profile-development <pid> <build-identity.json>
+./target/debug/pc-manager-core.exe --firmware-development <pid> <build-identity.json>
+./target/debug/pc-manager-session.exe --development migration-check <build-identity.json> --machine-process <pid>
 ```
 
 The SMBIOS profile contains the machine model, board and firmware versions. The
@@ -126,8 +126,8 @@ machine process at startup and after an explicit refresh. It reports a denied
 or failed refresh even when the battery telemetry read succeeds. Battery power
 events and battery reconciliation do not issue WMI requests.
 
-`koba-core --probe-firmware` runs the same read directly under the caller's
-Windows identity. `koba-core --firmware-installed <build-identity.json>` queries
+`pc-manager-core --probe-firmware` runs the same read directly under the caller's
+Windows identity. `pc-manager-core --firmware-installed <build-identity.json>` queries
 the registered Rust service after installation. Development-process verification
 does not cover SCM registration, the service account's WMI access or writes to
 hardware policy.

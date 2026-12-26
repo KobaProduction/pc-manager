@@ -70,7 +70,7 @@ independently from the product version. Existing local IPC continues to authenti
 the session and check exact component version/build compatibility. A remote client
 cannot nominate another user's session or supply its own privileged identity.
 
-The shared integration types live in `rust/domain/src/integrations.rs`; session adapters live in `rust/session/src/remote`.
+The shared integration types live in `src/domain/integrations.rs`; session adapters live in `src/processes/session/remote`.
 Its capability vocabulary is `brightness`, `volume`, `media`, `session_lock`,
 `shutdown`, `firmware_profile`, `power_scheme` and `telemetry`. Source declarations
 own exact typed command/result shapes; transport adapters map those declarations
@@ -153,12 +153,12 @@ lock and shutdown acceptance runs in an isolated environment.
 
 ## Native Home Assistant integration
 
-Home Assistant uses a direct, authenticated WebSocket connection to the resident session. HACS installs the integration from custom_components/redmibook_manager. The laptop retains all execution, native
+Home Assistant uses a direct, authenticated WebSocket connection to the resident session. HACS installs the integration from custom_components/pc_manager. The laptop retains all execution, native
 qualification and permission rules. Home Assistant owns entity presentation and
 its connection credentials; it does not duplicate hardware logic or install
 Python into the laptop application.
 
-The integration declares the Zeroconf service `_redmibook._tcp.local.`. When the
+The integration declares the Zeroconf service `_pc-manager._tcp.local.`. When the
 Home Assistant page is displayed in Manager and the listener is enabled, the
 session advertises its device ID and port. Windows sends DNS-SD on active Ethernet
 and Wi-Fi links using the respective IPv4 address. Linux uses the local Avahi
@@ -197,11 +197,11 @@ pairing consumes the code and writes the replacement credential before replying.
 The installed Home Assistant integration keeps its access token for normal
 reconnection without opening Manager. Transport failures retry the saved token.
 Reauthentication follows an explicit credential rejection or a changed pinned
-certificate. An installed legacy credential also works.
+certificate.
 If the laptop firewall blocks incoming connections, allow the configured TCP port
 from the Home Assistant host on the trusted network.
 
-For local development, copy `custom_components/redmibook_manager` into the Home
+For local development, copy `custom_components/pc_manager` into the Home
 Assistant configuration directory under `custom_components` and restart HA. Once
 a compatible revision is published, add the GitHub repository to HACS as a custom
 repository of type Integration. Update the HACS integration and restart Home
@@ -226,19 +226,14 @@ sign-in policy.
 
 ## MCP transport
 
-Koba PC Manager advertises `koba-pc-manager` as its MCP server name and
-`koba_pc_` tool names. Existing clients can still call the corresponding
-`redmibook_` names with the same grants and operation IDs. Refresh client tool
-lists after upgrading.
+Koba PC Manager advertises `pc-manager` as its MCP server name and exposes `koba_pc_` tools.
 
-MCP starts with Bearer authentication scoped to the laptop. Existing MCP settings
-retain their selected scope and their token appears as the legacy connection with
-its previous effective permissions. Create one named connection per client. On
+MCP starts with Bearer authentication scoped to the laptop. Create one named connection per client. On
 creation or token replacement, use the row's copy action to choose an address
 and copy its MCP configuration. The raw token is available in that Manager
 instance while its verifier still matches. Edit the grants without replacing the
 token. Replacing or revoking a token invalidates that credential immediately
-without restarting the listener.
+without restarting the listener. Revocation does not discard an unresolved request-ID reservation: an uncertain native command remains reserved for the resident session lifetime, even if its credential is removed and later recreated. Completed reservations can be discarded. This is a fail-closed in-memory guarantee, not durable idempotency across process restarts.
 
 Laptop-only mode exposes MCP Streamable HTTP at `http://127.0.0.1:9172/mcp`.
 The explicit no-token mode serves only this loopback address and permits status

@@ -93,7 +93,7 @@ Its SHA-256 is `18c4a7da3e4874a6cf359bf0863b412daececf90c321b23b7ee389b9c9b3ef4f
 The 5,773-byte AML was read from that program and disassembled with ACPICA iasl
 20230628; no byte patches or replacement imports were made. The scoped conclusion
 is saved/read back in that program's Program Information option
-`Redmibook Manager charge evidence 2026-10-20`.
+`PC Manager charge evidence 2026-10-20`.
 
 WMAA directly handles the battery selector in ASL: GET reads bit 0 of EC field
 `LONL`; SET value 1 sets that bit, other values clear it while preserving the

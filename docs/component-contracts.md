@@ -44,7 +44,7 @@ AC online, charging, positive known W and charge at or above 80% permit a journa
 rearm only when persisted intent is 80 and firmware still reports 80. A pending marker
 spans the whole sequence; no intermediate 100% intent is persisted. No further SET is
 issued after an unconfirmed phase. Both matching readbacks confirm policy, not physical
-cutoff; later telemetry must show whether charging stopped. A flushed pending marker prevents replay after an uncertain write/restart.
+cutoff; later telemetry must show whether charging stopped. A flushed pending marker prevents replay after an uncertain write/restart. The pending marker stores a versioned, ordered firmware-command intent before the first SET. Legacy empty or unreadable markers remain latched and never authorize replay or automatic deletion. The application exposes a read-only `inspect_pending` use case returning typed ordered firmware intent or `LegacyOrInvalid`; the filesystem adapter bounds inspection to 4096 bytes. Inspection does not imply completion, does not clear the latch and never issues a firmware SET.
 UI/session lifetime does not own retained policy or automatic reconciliation.
 The session state pipe also accepts a battery-only read request. It emits no full
 refresh/progress event and cannot invoke firmware commands; only telemetry observation
@@ -145,14 +145,14 @@ endpoint readback and physical recording acceptance are separate observations.
 ## Qualified firmware and device-state channels
 
 The machine host accepts only the charge-capability/read/80/100 and performance-
-capability/read/Balanced/Quiet/Turbo commands in `rust/local-ipc/src/machine.rs`.
+capability/read/Balanced/Quiet/Turbo commands in `src/infrastructure/interprocess_communication/machine.rs`.
 It verifies the client's active console session and exact version/build before dispatch.
 The client authenticates the server PID against SCM. Identity comes from SMBIOS in
 the host; callers cannot provide raw firmware packets, BIOS overrides or algorithms.
 Commands execute serially; unknown native write outcomes latch subsequent writes off.
 
 The resident session publishes the domain `DeviceSnapshot` through
-`rust/local-ipc/src/device_server.rs`. This per-user channel serves observations,
+`src/infrastructure/interprocess_communication/device_server.rs`. This per-user channel serves observations,
 correlated refreshes and battery sampling leases.
 Frames require schema/version/build compatibility and are bounded to 64 KiB;
 slow subscribers disconnect. Manager and tray subscribe independently. Audio endpoint

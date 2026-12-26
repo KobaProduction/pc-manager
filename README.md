@@ -23,13 +23,15 @@ addition to the app. Linux packages use a systemd system service and a systemd u
 Upgrades preserve the existing profile, presets and integration identities. Closing
 Manager leaves the resident session running.
 
-[Releases](https://github.com/KobaProduction/koba-pc-manager/releases) ·
+[Releases](https://github.com/KobaProduction/pc-manager/releases) ·
 [User guide](docs/user-guide.md) · [Verified behavior](docs/validation.md)
 
 ## Build
 
 Use the pinned Cargo toolchain, Python 3.12 or newer and the platform build dependencies
-listed in the development guide.
+listed in the development guide. Enable local checks with
+`git config --local core.hooksPath .githooks`. Run `python tools/rust-quality.py`
+to check [Rust structure](docs/development.md#rust-quality-limits) without building the app.
 
 ```powershell
 # Windows, from PowerShell 7

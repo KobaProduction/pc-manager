@@ -1,0 +1,241 @@
+//! DNS-SD encoding and question matching for the Home Assistant service.
+use crate::device_identity::Device;
+use std::{io, net::Ipv4Addr};
+const SERVICE: &str = "_pc-manager._tcp.local";
+
+pub(super) struct Announcement {
+    instance: String,
+    host: String,
+    text: Vec<u8>,
+    address: Ipv4Addr,
+    port: u16,
+}
+
+impl Announcement {
+    pub(super) fn new(device: &Device, address: Ipv4Addr, port: u16) -> io::Result<Self> {
+        let label = device.id.get(..8).ok_or_else(malformed)?;
+        let mut text = Vec::new();
+        txt(&mut text, &format!("id={}", device.id));
+        txt(&mut text, &format!("name={}", device.name));
+        Ok(Self {
+            instance: format!("koba-{label}.{SERVICE}"),
+            host: format!("koba-{label}.local"),
+            text,
+            address,
+            port,
+        })
+    }
+
+    pub(super) fn response(&self, ttl: u32, echo: Option<&[u8]>) -> io::Result<Vec<u8>> {
+        let mut reply = Reply::new(ttl, echo)?;
+        let mut endpoint = vec![0; 4];
+        put16(&mut endpoint, self.port);
+        endpoint.extend(wire_name(&self.host)?);
+        reply.record(SERVICE, 12, &wire_name(&self.instance)?)?;
+        reply.record(&self.instance, 33, &endpoint)?;
+        reply.record(&self.instance, 16, &self.text)?;
+        reply.record(&self.host, 1, &self.address.octets())?;
+        Ok(reply.packet)
+    }
+
+    pub(super) fn question(&self, packet: &[u8]) -> Option<Question> {
+        let count = question_count(packet)?;
+        let mut question = Question {
+            end: 12,
+            unicast: false,
+        };
+        let mut relevant = false;
+        for _ in 0..count {
+            let (name, end) = name_at(packet, question.end)?;
+            let kind = read16(packet, end)?;
+            let class = read16(packet, end + 2)?;
+            question.end = end + 4;
+            if class & 0x7fff == 1 && self.matches(&name, kind) {
+                relevant = true;
+                question.unicast |= class & 0x8000 != 0;
+            }
+        }
+        relevant.then_some(question)
+    }
+
+    fn matches(&self, name: &str, kind: u16) -> bool {
+        (name == SERVICE && matches!(kind, 12 | 255))
+            || (name == self.instance && matches!(kind, 16 | 33 | 255))
+            || (name == self.host && matches!(kind, 1 | 255))
+    }
+}
+
+struct Reply {
+    packet: Vec<u8>,
+    ttl: u32,
+    multicast: bool,
+}
+
+impl Reply {
+    fn new(ttl: u32, echo: Option<&[u8]>) -> io::Result<Self> {
+        let mut packet = Vec::with_capacity(400);
+        let id = echo.and_then(|query| read16(query, 0)).unwrap_or_default();
+        let questions = echo.and_then(|query| read16(query, 4)).unwrap_or_default();
+        for field in [id, 0x8400, questions, 4, 0, 0] {
+            put16(&mut packet, field);
+        }
+        if let Some(query) = echo {
+            packet.extend_from_slice(query.get(12..).ok_or_else(malformed)?);
+        }
+        let multicast = echo.is_none();
+        let ttl = if multicast { ttl } else { ttl.min(10) };
+        Ok(Self {
+            packet,
+            ttl,
+            multicast,
+        })
+    }
+
+    fn record(&mut self, name: &str, kind: u16, data: &[u8]) -> io::Result<()> {
+        let length = u16::try_from(data.len()).map_err(|_| malformed())?;
+        self.packet.extend(wire_name(name)?);
+        put16(&mut self.packet, kind);
+        // Shared PTR records never carry the cache flush bit.
+        let flush = self.multicast && kind != 12;
+        put16(&mut self.packet, if flush { 0x8001 } else { 1 });
+        self.packet.extend_from_slice(&self.ttl.to_be_bytes());
+        put16(&mut self.packet, length);
+        self.packet.extend_from_slice(data);
+        Ok(())
+    }
+}
+
+pub(super) struct Question {
+    pub end: usize,
+    pub unicast: bool,
+}
+
+fn question_count(packet: &[u8]) -> Option<u16> {
+    if packet.len() < 12 || read16(packet, 2)? & 0x8000 != 0 {
+        return None;
+    }
+    read16(packet, 4).filter(|count| (1..=16).contains(count))
+}
+
+fn name_at(packet: &[u8], start: usize) -> Option<(String, usize)> {
+    let mut position = start;
+    let mut consumed = None;
+    let mut labels = Vec::new();
+    for _ in 0..32 {
+        match *packet.get(position)? {
+            0 => return finish_name(labels, consumed.unwrap_or(position + 1)),
+            0xc0..=0xff => {
+                let pointer = preceding_label(packet, position)?;
+                consumed.get_or_insert(position + 2);
+                position = pointer;
+            }
+            length @ 1..=63 => position = append_label(&mut labels, packet, position, length)?,
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn preceding_label(packet: &[u8], position: usize) -> Option<usize> {
+    let pointer = usize::from(read16(packet, position)? & 0x3fff);
+    (pointer < position).then_some(pointer)
+}
+
+fn finish_name(labels: Vec<u8>, end: usize) -> Option<(String, usize)> {
+    Some((String::from_utf8(labels).ok()?.to_ascii_lowercase(), end))
+}
+
+fn append_label(labels: &mut Vec<u8>, packet: &[u8], position: usize, length: u8) -> Option<usize> {
+    let end = position + 1 + usize::from(length);
+    if !labels.is_empty() {
+        labels.push(b'.');
+    }
+    labels.extend_from_slice(packet.get(position + 1..end)?);
+    (labels.len() <= 253).then_some(end)
+}
+
+fn malformed() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid DNS-SD data")
+}
+
+fn wire_name(name: &str) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for label in name.split('.') {
+        let length = u8::try_from(label.len()).map_err(|_| malformed())?;
+        if !(1..=63).contains(&length) {
+            return Err(malformed());
+        }
+        out.push(length);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+    Ok(out)
+}
+
+fn txt(target: &mut Vec<u8>, value: &str) {
+    if let Ok(length) = u8::try_from(value.len()) {
+        target.push(length);
+        target.extend_from_slice(value.as_bytes());
+    }
+}
+
+fn read16(bytes: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
+}
+
+fn put16(bytes: &mut Vec<u8>, value: u16) {
+    bytes.extend_from_slice(&value.to_be_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn announcement() -> Announcement {
+        let device = Device {
+            id: "12345678".into(),
+            name: "Test".into(),
+        };
+        Announcement::new(&device, Ipv4Addr::LOCALHOST, 9171).unwrap()
+    }
+    fn query() -> Vec<u8> {
+        let mut packet = vec![0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        packet.extend(wire_name(SERVICE).unwrap());
+        put16(&mut packet, 12);
+        put16(&mut packet, 0x8001);
+        packet
+    }
+    #[test]
+    fn direct_query_echoes_id_and_question_without_cache_flush() {
+        let service = announcement();
+        let query = query();
+        let question = service.question(&query).unwrap();
+        assert!(question.unicast);
+        assert_eq!(question.end, query.len());
+        let reply = service.response(120, Some(&query)).unwrap();
+        assert_eq!(read16(&reply, 0), Some(0x1234));
+        assert_eq!(&reply[12..query.len()], &query[12..]);
+        check_records(&reply, query.len(), 10, false);
+    }
+
+    #[test]
+    fn multicast_goodbye_expires_all_four_records() {
+        let service = announcement();
+        check_records(&service.response(0, None).unwrap(), 12, 0, true);
+        check_records(&service.response(120, None).unwrap(), 12, 120, true);
+    }
+
+    fn check_records(packet: &[u8], mut at: usize, ttl: u32, multicast: bool) {
+        assert_eq!(read16(packet, 6), Some(4));
+        for kind in [12, 33, 16, 1] {
+            let (_, end) = name_at(packet, at).unwrap();
+            assert_eq!(read16(packet, end), Some(kind));
+            let class = if multicast && kind != 12 { 0x8001 } else { 1 };
+            assert_eq!(read16(packet, end + 2), Some(class));
+            assert_eq!(&packet[end + 4..end + 8], &ttl.to_be_bytes());
+            at = end + 10 + usize::from(read16(packet, end + 8).unwrap());
+        }
+        assert_eq!(at, packet.len());
+    }
+}

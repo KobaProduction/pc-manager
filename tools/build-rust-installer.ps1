@@ -31,10 +31,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Rust release build failed.' }
     $hostTarget = (& rustc $toolchain -vV | Select-String '^host: ').Line.Substring(6)
     if ($hostTarget -ne $Target) {
-        & cargo $toolchain build --locked -p koba-maintenance --release --target $hostTarget --target-dir $targetDir
+        & cargo $toolchain build --locked -p pc-manager-maintenance --release --target $hostTarget --target-dir $targetDir
         if ($LASTEXITCODE -ne 0) { throw 'Building the host payload verifier failed.' }
     }
 
+    if (Test-Path -LiteralPath $stageBin) { Remove-Item -LiteralPath $stageBin -Recurse -Force }
     New-Item -ItemType Directory -Force $stageBin, $distribution | Out-Null
     $cargoMetadata = Join-Path $stage 'cargo-metadata.json'
     & cargo $toolchain metadata --locked --format-version 1 --filter-platform $Target | Set-Content -LiteralPath $cargoMetadata -Encoding utf8NoBOM
@@ -43,17 +44,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Packaging the dependency notices failed.' }
     $build = Join-Path $targetDir "$Target/release"
     $fileMap = [ordered]@{
-        'Koba PC Manager Maintenance.exe' = Join-Path $build 'koba-maintenance.exe'
+        'pc-manager-maintenance.exe' = Join-Path $build 'pc-manager-maintenance.exe'
         'app-icon.ico' = Join-Path $root 'assets/app-icon.ico'
-        'koba-core.exe' = Join-Path $build 'koba-core.exe'
-        'koba-manager.exe' = Join-Path $build 'koba-manager.exe'
-        'koba-session.exe' = Join-Path $build 'koba-session.exe'
-        'koba-tray.exe' = Join-Path $build 'koba-tray.exe'
+        'pc-manager-core.exe' = Join-Path $build 'pc-manager-core.exe'
+        'pc-manager.exe' = Join-Path $build 'pc-manager.exe'
+        'pc-manager-session.exe' = Join-Path $build 'pc-manager-session.exe'
+        'pc-manager-tray.exe' = Join-Path $build 'pc-manager-tray.exe'
     }
     foreach ($entry in $fileMap.GetEnumerator()) {
         Copy-Item -LiteralPath $entry.Value -Destination (Join-Path $stageBin $entry.Key) -Force
     }
-    $name = "KobaPCManager-$($identity.version)-$architecture$($identity.packageSuffix)"
+    $name = "PCManager-$($identity.version)-$architecture$($identity.packageSuffix)"
     $metadata = $identity | Select-Object *
     $metadata | Add-Member -NotePropertyMembers @{packageName = $name; installerName = $name; runtime = 'rust'}
     $metadata | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $stageBin 'build-identity.json') -Encoding utf8NoBOM
@@ -68,11 +69,11 @@ try {
         }
     )
     ConvertTo-Json -InputObject $inventory -Compress | Set-Content -LiteralPath (Join-Path $stageBin 'payload.json') -Encoding utf8NoBOM
-    & (Join-Path $targetDir "$hostTarget/release/koba-maintenance.exe") --verify-payload $stageBin
+    & (Join-Path $targetDir "$hostTarget/release/pc-manager-maintenance.exe") --verify-payload $stageBin
     if ($LASTEXITCODE -ne 0) { throw 'The native installer payload failed validation.' }
 
     $temporary = Join-Path $stage "$name.exe"
-    $script = Join-Path $root 'packaging/windows/koba-pc-manager.nsi'
+    $script = Join-Path $root 'packaging/windows/pc-manager.nsi'
     & $Makensis /INPUTCHARSET UTF8 "/DSOURCE=$root" "/DSTAGE=$stage" "/DVERSION=$($identity.version)" "/DSETUP_OUTPUT=$temporary" $script
     if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
     $destination = Join-Path $distribution "$name.exe"

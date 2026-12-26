@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-core=koba-pc-manager-core.service
-session=koba-pc-manager-session.service
+core=pc-manager-core.service
+session=pc-manager-session.service
 
 user_services() {
     action=$1

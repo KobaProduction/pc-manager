@@ -21,20 +21,21 @@ from cryptography.x509.oid import NameOID
 
 
 MODULE_PATH = (
-    Path(__file__).resolve().parents[1] / "custom_components" / "redmibook_manager" / "client.py"
+    Path(__file__).resolve().parents[1] / "custom_components" / "pc_manager" / "client.py"
 )
-SPEC = spec_from_file_location("redmibook_test_client", MODULE_PATH)
+SPEC = spec_from_file_location("pc_manager_test_client", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 CLIENT = module_from_spec(SPEC)
 sys.modules[SPEC.name] = CLIENT
 SPEC.loader.exec_module(CLIENT)
+DEVICE_ID = sha256(b"test-device").hexdigest()
 TOKEN = "a" * 43
 PAIRING_CODE = "b" * 43
 
 
 def certificate(directory):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "RedmiBook test")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PC Manager test")])
     now = datetime.now(timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -89,8 +90,8 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
         self.pair_requests = []
         self.interrupt_handshake = False
         app = web.Application()
-        app.router.add_get("/redmibook/v1", self._serve)
-        app.router.add_get("/redmibook/v1/pair", self._pair)
+        app.router.add_get("/pc-manager/v1", self._serve)
+        app.router.add_get("/pc-manager/v1/pair", self._pair)
         app.router.add_get("/unexpected", self._unexpected)
         runner = web.AppRunner(app)
         await runner.setup()
@@ -111,12 +112,12 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
         await socket.prepare(request)
         frame = await socket.receive_json()
         self.pair_requests.append(frame)
-        if frame.get("device_id") != "test-device" or frame.get("code") != PAIRING_CODE:
+        if frame.get("device_id") != DEVICE_ID or frame.get("code") != PAIRING_CODE:
             await socket.close(code=WSCloseCode.POLICY_VIOLATION)
             return socket
         await socket.send_json({
-            "type": "pair_ok", "protocol": 1, "device_id": "test-device",
-            "name": "RedmiBook", "token": TOKEN,
+            "type": "pair_ok", "protocol": 1, "device_id": DEVICE_ID,
+            "name": "PC Manager", "token": TOKEN,
         })
         await socket.close()
         return socket
@@ -137,7 +138,7 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
             await socket.close(code=WSCloseCode.POLICY_VIOLATION)
             return socket
         await socket.send_json({
-            "type": "auth_ok", "protocol": 1, "device_id": "test-device", "name": "RedmiBook",
+            "type": "auth_ok", "protocol": 1, "device_id": DEVICE_ID, "name": "PC Manager",
             "mac_address": "02:00:00:12:34:AB",
         })
         first = await socket.receive()
@@ -165,7 +166,7 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_push_command_correlation_and_readback(self):
         client = self._client()
-        await client.connect("test-device")
+        await client.connect(DEVICE_ID)
         self.assertEqual(client.identity.mac_address, "02:00:00:12:34:ab")
         task = asyncio.create_task(client.listen())
         try:
@@ -191,7 +192,7 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
     async def test_rapid_presets_are_serialized_while_observations_flow(self):
         client = self._client()
         self.result = None
-        await client.connect("test-device")
+        await client.connect(DEVICE_ID)
         observed = asyncio.Event()
         client.on_change = observed.set
         listener = asyncio.create_task(client.listen())
@@ -228,7 +229,7 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
     async def test_queued_preset_is_discarded_after_an_unknown_result(self):
         client = self._client()
         self.result = None
-        await client.connect("test-device")
+        await client.connect(DEVICE_ID)
         observed = asyncio.Event()
         client.on_change = observed.set
         listener = asyncio.create_task(client.listen())
@@ -256,22 +257,28 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
             with suppress(asyncio.CancelledError):
                 await listener
 
+    def test_malformed_device_id_is_rejected_without_an_expected_id(self):
+        frame = {"type": "auth_ok", "protocol": 1, "name": "PC Manager"}
+        for device_id in ("test-device", "a" * 63, "g" * 64):
+            with self.subTest(device_id=device_id), self.assertRaises(CLIENT.InvalidProtocol):
+                CLIENT._identity({**frame, "device_id": device_id}, "auth_ok", None)
+
     async def test_authentication_and_device_identity_are_required(self):
         rejected = self._client(token="b" * 43)
         with self.assertRaises(CLIENT.AuthenticationFailed):
             await rejected.connect()
         wrong_device = self._client()
         with self.assertRaises(CLIENT.InvalidProtocol):
-            await wrong_device.connect("another-laptop")
+            await wrong_device.connect(sha256(b"another-laptop").hexdigest())
         self.assertIsNone(wrong_device.snapshot)
 
     async def test_policy_close_reconnects_with_the_saved_credential(self):
         client = self._client()
         self.interrupt_handshake = True
         with self.assertRaises(CLIENT.ConnectionFailed) as handshake:
-            await client.connect("test-device")
+            await client.connect(DEVICE_ID)
         self.assertNotIsInstance(handshake.exception, CLIENT.AuthenticationFailed)
-        await client.connect("test-device")
+        await client.connect(DEVICE_ID)
 
         closing = asyncio.create_task(self.socket.close(code=WSCloseCode.POLICY_VIOLATION))
         try:
@@ -282,7 +289,7 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
             await client.disconnect()
             await closing
 
-        await client.connect("test-device")
+        await client.connect(DEVICE_ID)
         self.assertEqual(client.snapshot.data["volume"], 50)
 
     async def test_reject_untrusted_certificate_and_redirect(self):
@@ -303,23 +310,23 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
         der = ssl.PEM_cert_to_DER_cert(self.trusted_ca)
         paired = CLIENT.LaptopClient(self.session, self.url, TOKEN, Fingerprint(sha256(der).digest()))
         self.addAsyncCleanup(paired.disconnect)
-        await paired.connect("test-device")
+        await paired.connect(DEVICE_ID)
         self.assertEqual(paired.snapshot.data["volume"], 50)
 
     async def test_one_time_code_is_exchanged_only_after_verifying_tls(self):
         wrong = CLIENT.LaptopClient(self.session, self.url, "", Fingerprint(b"\x01" * 32))
         with self.assertRaises(CLIENT.AuthenticationFailed):
-            await wrong.pair(PAIRING_CODE, "test-device")
+            await wrong.pair(PAIRING_CODE, DEVICE_ID)
         self.assertEqual(self.pair_requests, [])
         der = ssl.PEM_cert_to_DER_cert(self.trusted_ca)
         client = CLIENT.LaptopClient(self.session, self.url, "", Fingerprint(sha256(der).digest()))
-        identity, token = await client.pair(PAIRING_CODE, "test-device")
-        self.assertEqual(identity.device_id, "test-device")
+        identity, token = await client.pair(PAIRING_CODE, DEVICE_ID)
+        self.assertEqual(identity.device_id, DEVICE_ID)
         self.assertEqual(token, TOKEN)
         self.assertEqual(self.pair_requests, [{
-            "type": "pair", "protocol": 1, "device_id": "test-device", "code": PAIRING_CODE,
+            "type": "pair", "protocol": 1, "device_id": DEVICE_ID, "code": PAIRING_CODE,
         }])
-        await self._client(token=token).connect("test-device")
+        await self._client(token=token).connect(DEVICE_ID)
 
     async def test_timed_out_action_is_not_replayed(self):
         self.result = None
@@ -333,7 +340,7 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failure.exception.status, "unknown_outcome")
             self.assertEqual(len(self.requests), 1)
             await client.disconnect()
-            await client.connect("test-device")
+            await client.connect(DEVICE_ID)
             self.assertEqual(len(self.requests), 1)
         finally:
             task.cancel()

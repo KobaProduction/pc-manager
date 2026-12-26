@@ -156,6 +156,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
 
 [[package]]
+name = "application"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "domain",
+ "sha2",
+]
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -907,6 +916,10 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
 ]
+
+[[package]]
+name = "domain"
+version = "0.0.0"
 
 [[package]]
 name = "downcast-rs"
@@ -1836,6 +1849,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "interprocess-communication"
+version = "0.0.0"
+dependencies = [
+ "domain",
+ "futures-util",
+ "libc",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "windows-service",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1940,132 +1971,6 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
-
-[[package]]
-name = "koba-core"
-version = "0.0.0"
-dependencies = [
- "koba-domain",
- "koba-local-ipc",
- "koba-windows-native",
- "serde_json",
- "tempfile",
- "tokio",
- "windows",
- "windows-service",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "koba-domain"
-version = "0.0.0"
-
-[[package]]
-name = "koba-local-ipc"
-version = "0.0.0"
-dependencies = [
- "futures-util",
- "koba-domain",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tokio-util",
- "windows-service",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "koba-maintenance"
-version = "0.0.0"
-dependencies = [
- "koba-domain",
- "koba-local-ipc",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "windows",
- "windows-service",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "koba-manager"
-version = "0.0.0"
-dependencies = [
- "eframe",
- "embed-resource",
- "getrandom 0.4.3",
- "image",
- "koba-domain",
- "koba-local-ipc",
- "raw-window-handle",
- "reqwest",
- "rfd",
- "serde",
- "serde_json",
- "sha2",
- "sys-locale",
- "tempfile",
- "tokio",
- "url",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "koba-session"
-version = "0.0.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "getrandom 0.4.3",
- "hyper",
- "hyper-util",
- "koba-domain",
- "koba-local-ipc",
- "koba-windows-native",
- "libc",
- "rcgen",
- "rustls",
- "rustls-pemfile",
- "serde",
- "serde_json",
- "sha2",
- "socket2",
- "sys-locale",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "windows",
- "windows-numerics",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "koba-tray"
-version = "0.0.0"
-dependencies = [
- "embed-resource",
- "koba-domain",
- "koba-local-ipc",
- "ksni",
- "libc",
- "sys-locale",
- "tokio",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "koba-windows-native"
-version = "0.0.0"
-dependencies = [
- "koba-domain",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "ksni"
@@ -2835,6 +2740,109 @@ name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+
+[[package]]
+name = "pc-manager"
+version = "0.0.0"
+dependencies = [
+ "application",
+ "domain",
+ "dpi",
+ "eframe",
+ "embed-resource",
+ "getrandom 0.4.3",
+ "image",
+ "interprocess-communication",
+ "raw-window-handle",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sys-locale",
+ "tempfile",
+ "tokio",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pc-manager-core"
+version = "0.0.0"
+dependencies = [
+ "application",
+ "domain",
+ "interprocess-communication",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows",
+ "windows-native",
+ "windows-service",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pc-manager-maintenance"
+version = "0.0.0"
+dependencies = [
+ "domain",
+ "interprocess-communication",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "windows",
+ "windows-service",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pc-manager-session"
+version = "0.0.0"
+dependencies = [
+ "application",
+ "axum",
+ "base64 0.22.1",
+ "domain",
+ "getrandom 0.4.3",
+ "hyper",
+ "hyper-util",
+ "interprocess-communication",
+ "libc",
+ "num-traits",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "sys-locale",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "windows",
+ "windows-native",
+ "windows-numerics",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pc-manager-tray"
+version = "0.0.0"
+dependencies = [
+ "domain",
+ "embed-resource",
+ "interprocess-communication",
+ "ksni",
+ "libc",
+ "sys-locale",
+ "tokio",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "pem"
@@ -4775,6 +4783,14 @@ name = "windows-link"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
+name = "windows-native"
+version = "0.0.0"
+dependencies = [
+ "domain",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "windows-numerics"

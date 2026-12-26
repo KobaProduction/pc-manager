@@ -95,7 +95,7 @@ not flicker busy state or disable controls. Required battery sampling/charge gua
 are explicit exceptions to event-only observation. See [process lifecycle](process-lifecycle.md).
 
 Windows setup is elevated and machine-wide under
-`Program Files/Koba Production/Redmibook Manager`; Manager/tray run unelevated.
+`Program Files/Koba Production/PC Manager`. Manager and tray run unelevated.
 Writable state stays in LocalAppData/ProgramData. Updates preserve preferences and
 verify session/core product/build compatibility. Distribution uses the visible
 installer; explicitly requested local automation may use `tools/install-dev.ps1`.
