@@ -11,7 +11,7 @@ import ssl
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import ClientSession, Fingerprint, web, WSCloseCode
 from cryptography import x509
@@ -163,6 +163,58 @@ class WssClientTest(unittest.IsolatedAsyncioTestCase):
         client = CLIENT.LaptopClient(self.session, self.url, token, tls)
         self.addAsyncCleanup(client.disconnect)
         return client
+
+    def _pinned_client(self, address, token=TOKEN):
+        der = ssl.PEM_cert_to_DER_cert(self.trusted_ca)
+        client = CLIENT.LaptopClient(
+            self.session, self.url.with_host(address), token, Fingerprint(sha256(der).digest())
+        )
+        self.addAsyncCleanup(client.disconnect)
+        return client
+
+    async def test_recover_saved_address_without_pairing_or_replaying_commands(self):
+        client = self._pinned_client("127.0.0.2")
+        resolve = AsyncMock(return_value=ip_address("127.0.0.1"))
+        self.assertEqual(await client.connect_saved(DEVICE_ID, resolve), "127.0.0.1")
+        resolve.assert_awaited_once_with("pc-a6c6b2df99985261f6bb179a6bd5c697.local.")
+        self.assertEqual(client.snapshot.data["volume"], 50)
+        await client.disconnect()
+        self.assertIsNone(await client.connect_saved(DEVICE_ID, resolve))
+        resolve.assert_awaited_once()
+        self.assertFalse(self.pair_requests or self.requests)
+
+    async def test_ip_hint_with_other_identity_is_never_saved(self):
+        client = self._pinned_client("127.0.0.2")
+        resolve = AsyncMock(return_value=ip_address("127.0.0.1"))
+        with self.assertRaises(CLIENT.InvalidProtocol):
+            await client.connect_saved("0" * 64, resolve)
+        self.assertIsNone(client.snapshot)
+        self.assertEqual(await client.connect_saved(DEVICE_ID, resolve), "127.0.0.1")
+        self.assertEqual(resolve.await_count, 2)
+
+    async def test_reassigned_ip_does_not_send_token_to_a_different_certificate(self):
+        wrong = CLIENT.LaptopClient(self.session, self.url, TOKEN, Fingerprint(b"\x01" * 32))
+        resolve = AsyncMock(return_value=None)
+        with self.assertRaises(CLIENT.ConnectionFailed) as err:
+            await wrong.connect_saved(DEVICE_ID, resolve)
+        self.assertNotIsInstance(err.exception, CLIENT.AuthenticationFailed)
+        resolve.assert_awaited_once()
+        self.assertIsNone(self.socket)
+
+    async def test_keep_explicit_hostname_when_dns_unavailable(self):
+        client = self._pinned_client("laptop.local")
+        resolve = AsyncMock()
+        with patch.object(client, "connect", side_effect=CLIENT.ConnectionFailed):
+            with self.assertRaises(CLIENT.ConnectionFailed):
+                await client.connect_saved(DEVICE_ID, resolve)
+        resolve.assert_not_awaited()
+
+    async def test_rejected_token_does_not_trigger_address_search(self):
+        client = self._pinned_client("127.0.0.1", "c" * 43)
+        resolve = AsyncMock()
+        with self.assertRaises(CLIENT.AuthenticationFailed):
+            await client.connect_saved(DEVICE_ID, resolve)
+        resolve.assert_not_awaited()
 
     async def test_push_command_correlation_and_readback(self):
         client = self._client()

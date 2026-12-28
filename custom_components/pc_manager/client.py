@@ -6,7 +6,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from ipaddress import ip_address
+from hashlib import sha256
+from ipaddress import IPv4Address, ip_address
 import json
 import re
 import ssl
@@ -43,6 +44,10 @@ class ConnectionFailed(Exception):
 
 class AuthenticationFailed(ConnectionFailed):
     """The credential or its read grant was rejected."""
+
+
+class AddressMismatch(AuthenticationFailed):
+    """The stored address may have been reassigned to another host."""
 
 
 class InvalidProtocol(ConnectionFailed):
@@ -225,14 +230,46 @@ class LaptopClient:
         self.instance: str = ""
         self.on_change: Callable[[], None] = lambda: None
 
-    async def connect(self, expected_id: str | None = None) -> None:
+    async def connect_saved(
+        self, expected_id: str | None, resolve: Callable[[str], Awaitable[IPv4Address | None]]
+    ) -> str | None:
+        """Try the saved endpoint first. Only paired, pinned clients may follow an IP change."""
+        try:
+            await self.connect(expected_id)
+            return None
+        except AddressMismatch:
+            pass
+        except (AuthenticationFailed, InvalidProtocol):
+            raise
+        except ConnectionFailed:
+            pass
+        if not (expected_id and self._token and isinstance(self._tls, Fingerprint)):
+            raise ConnectionFailed("Cannot locate an unpaired device")
+        try:
+            IPv4Address(self._url.host)
+        except ValueError as err:
+            raise ConnectionFailed("Keep the configured hostname") from err
+        digest = sha256(self._token.encode()).hexdigest()
+        label = sha256(f"pc-manager-ip-v1:{digest}".encode()).hexdigest()[:32]
+        address = await resolve(f"pc-{label}.local.")
+        if address is None or str(address) == self._url.host:
+            raise ConnectionFailed("No new laptop address")
+        candidate = self._url.with_host(str(address))
+        try:
+            await self.connect(expected_id, url=candidate)
+        except AddressMismatch as err:
+            raise ConnectionFailed("Unverified laptop address") from err
+        self._url = candidate
+        return str(address)
+
+    async def connect(self, expected_id: str | None = None, *, url: URL | None = None) -> None:
         """Authenticate and acquire an initial snapshot before exposing the device."""
         try:
             async with asyncio.timeout(HANDSHAKE_TIMEOUT):
-                await self._connect(expected_id)
+                await self._connect(expected_id, url or self._url)
         except ServerFingerprintMismatch as err:
             await self.disconnect()
-            raise AuthenticationFailed("Laptop certificate changed") from err
+            raise AddressMismatch("Laptop certificate changed") from err
         except (TimeoutError, ClientError, OSError) as err:
             await self.disconnect()
             raise ConnectionFailed("Could not reach laptop") from err
@@ -264,9 +301,9 @@ class LaptopClient:
             raise InvalidProtocol("Invalid pairing reply")
         return identity, token
 
-    async def _connect(self, expected_id: str | None) -> None:
+    async def _connect(self, expected_id: str | None, url: URL) -> None:
         socket = await self._session.ws_connect(
-            self._url, ssl=self._tls, heartbeat=20, max_msg_size=MAX_FRAME
+            url, ssl=self._tls, heartbeat=20, max_msg_size=MAX_FRAME
         )
         self._socket = socket
         await socket.send_json(

@@ -41,7 +41,7 @@ impl Announcement {
     }
 
     pub(super) fn response(&self, ttl: u32, echo: Option<&[u8]>) -> io::Result<Vec<u8>> {
-        let mut reply = Reply::new(ttl, echo)?;
+        let mut reply = Reply::new(ttl, echo, 4)?;
         let mut endpoint = vec![0; 4];
         put16(&mut endpoint, self.port);
         endpoint.extend(wire_name(&self.host)?);
@@ -53,23 +53,7 @@ impl Announcement {
     }
 
     pub(super) fn question(&self, packet: &[u8]) -> Option<Question> {
-        let count = question_count(packet)?;
-        let mut question = Question {
-            end: 12,
-            unicast: false,
-        };
-        let mut relevant = false;
-        for _ in 0..count {
-            let (name, end) = name_at(packet, question.end)?;
-            let kind = read16(packet, end)?;
-            let class = read16(packet, end + 2)?;
-            question.end = end + 4;
-            if class & 0x7fff == 1 && self.matches(&name, kind) {
-                relevant = true;
-                question.unicast |= class & 0x8000 != 0;
-            }
-        }
-        relevant.then_some(question)
+        Question::find(packet, |name, kind| self.matches(name, kind))
     }
 
     fn matches(&self, name: &str, kind: u16) -> bool {
@@ -86,11 +70,11 @@ struct Reply {
 }
 
 impl Reply {
-    fn new(ttl: u32, echo: Option<&[u8]>) -> io::Result<Self> {
+    fn new(ttl: u32, echo: Option<&[u8]>, records: u16) -> io::Result<Self> {
         let mut packet = Vec::with_capacity(400);
         let id = echo.and_then(|query| read16(query, 0)).unwrap_or_default();
         let questions = echo.and_then(|query| read16(query, 4)).unwrap_or_default();
-        for field in [id, 0x8400, questions, 4, 0, 0] {
+        for field in [id, 0x8400, questions, records, 0, 0] {
             put16(&mut packet, field);
         }
         if let Some(query) = echo {
@@ -122,6 +106,65 @@ impl Reply {
 pub(super) struct Question {
     pub end: usize,
     pub unicast: bool,
+}
+
+impl Question {
+    fn find(packet: &[u8], mut matches: impl FnMut(&str, u16) -> bool) -> Option<Self> {
+        let count = question_count(packet)?;
+        let mut question = Question {
+            end: 12,
+            unicast: false,
+        };
+        let mut relevant = false;
+        for _ in 0..count {
+            let (name, end) = name_at(packet, question.end)?;
+            let kind = read16(packet, end)?;
+            let class = read16(packet, end + 2)?;
+            question.end = end + 4;
+            if class & 0x7fff == 1 && matches(&name, kind) {
+                relevant = true;
+                question.unicast |= class & 0x8000 != 0;
+            }
+        }
+        relevant.then_some(question)
+    }
+}
+
+// This is an address hint only. The client must still verify the pinned WSS peer.
+fn recovery_name(digest: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let label = Sha256::digest(format!("pc-manager-ip-v1:{digest}"));
+    let hex = format!("{label:x}");
+    format!("pc-{}.local", &hex[..32])
+}
+
+pub(super) fn address_reply(
+    packet: &[u8],
+    address: Ipv4Addr,
+    settings: &super::config::Listener,
+    direct: bool,
+) -> Option<(Vec<u8>, bool)> {
+    let mut matched = None;
+    let query = Question::find(packet, |name, kind| {
+        if kind == 1 && accepts_address(name, settings) {
+            matched = Some(name.to_owned());
+            return true;
+        }
+        false
+    })?;
+    let echo = direct.then_some(&packet[..query.end]);
+    let mut reply = Reply::new(5, echo, 1).ok()?;
+    reply.record(&matched?, 1, &address.octets()).ok()?;
+    Some((reply.packet, direct || query.unicast))
+}
+
+fn accepts_address(name: &str, settings: &super::config::Listener) -> bool {
+    settings.enabled
+        && name.starts_with("pc-")
+        && settings
+            .tokens
+            .iter()
+            .any(|token| token.connection.permissions.read && recovery_name(&token.digest) == name)
 }
 
 fn question_count(packet: &[u8]) -> Option<u16> {
@@ -220,6 +263,66 @@ mod tests {
         put16(&mut packet, 0x8001);
         packet
     }
+    fn paired_listener() -> super::super::config::Listener {
+        use super::super::config::{Settings, Token, token_digest};
+        use domain::integrations::ClientConnection;
+        let mut listener = Settings::defaults().home_assistant;
+        listener.enabled = true;
+        listener.tokens.push(Token {
+            connection: ClientConnection {
+                id: "1".into(),
+                name: "Home".into(),
+                permissions: listener.permissions,
+            },
+            digest: token_digest(&"a".repeat(43)).unwrap(),
+            last_connected: None,
+            reported_name: None,
+        });
+        listener
+    }
+
+    fn address_query() -> Vec<u8> {
+        let mut question = query();
+        question.truncate(12);
+        question.extend(wire_name("pc-a6c6b2df99985261f6bb179a6bd5c697.local").unwrap());
+        put16(&mut question, 1);
+        put16(&mut question, 0x8001);
+        question
+    }
+
+    #[test]
+    fn address_query_tracks_dhcp_changes_without_pairing_advertisements() {
+        let listener = paired_listener();
+        let packet = address_query();
+        assert!(announcement().question(&packet).is_none());
+        for last in [11, 10, 11] {
+            let ip = Ipv4Addr::new(192, 168, 1, last);
+            let (reply, unicast) = address_reply(&packet, ip, &listener, false).unwrap();
+            assert!(unicast);
+            assert_eq!(read16(&reply, 6), Some(1));
+            let (name, end) = name_at(&reply, 12).unwrap();
+            assert_eq!(name, name_at(&packet, 12).unwrap().0);
+            assert_eq!(read16(&reply, end), Some(1));
+            assert_eq!(&reply[end + 10..], &ip.octets());
+        }
+    }
+
+    #[test]
+    fn address_recovery_respects_revocation_and_ignores_service_browsing() {
+        let mut listener = paired_listener();
+        let ip = Ipv4Addr::new(192, 168, 1, 11);
+        let packet = address_query();
+        assert!(address_reply(&query(), ip, &listener, false).is_none());
+        let mut unrelated = packet.clone();
+        unrelated[18] ^= 1;
+        assert!(address_reply(&unrelated, ip, &listener, false).is_none());
+        listener.enabled = false;
+        assert!(address_reply(&packet, ip, &listener, false).is_none());
+        listener.enabled = true;
+        listener.tokens.clear();
+        assert!(address_reply(&packet, ip, &listener, false).is_none());
+    }
+
     #[test]
     #[cfg(windows)]
     fn phone_announcement_is_separate_from_home_assistant() {

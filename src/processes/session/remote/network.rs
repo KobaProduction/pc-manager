@@ -97,7 +97,7 @@ fn publish(public: &watch::Sender<Arc<AdminState>>, observed: AdminState) {
 
 impl ActiveHomeAssistant {
     fn update_discovery(&mut self, gateway: &Gateway, links: &[interfaces::Link]) {
-        if self.links != links {
+        if self.links != links || self.discovery.is_finished() {
             self.discovery.abort();
             self.links = links.to_vec();
             self.discovery = spawn_discovery(gateway, self.port, links);
@@ -316,6 +316,7 @@ fn spawn_discovery(gateway: &Gateway, port: u16, addresses: &[interfaces::Link])
         port,
         addresses.to_vec(),
         gateway.gate.subscribe(),
+        gateway.settings.clone(),
     ))
 }
 

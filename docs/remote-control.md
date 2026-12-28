@@ -175,6 +175,13 @@ can then report a new IPv4 address for an already paired laptop while Manager is
 closed. The config flow keeps the existing entry and credentials and updates its
 address only after verifying the pinned TLS certificate, token and device ID.
 Zeroconf announcements for paired laptops use the same verification path.
+If the saved IPv4 endpoint is unreachable or its pinned certificate no longer
+matches, Home Assistant also requests a connection-specific mDNS A record
+during reconnect. The session answers on the local link for existing connections
+even when the settings page is closed. This targeted lookup does not advertise
+a pairing service, laptop name, credential or verifier. Only a successful pinned
+connection with the saved token and device ID can replace the IP. The port,
+permissions and pairing stay unchanged. Revoked connections no longer resolve.
 
 The connection exposes the versioned capability catalog, observed state, correlated commands/results and
 change subscriptions. Initial state plus subscription must not lose changes;

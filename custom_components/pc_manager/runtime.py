@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from ipaddress import IPv4Address
 from typing import Any
 
 from aiohttp import ClientSession, DummyCookieJar, Fingerprint
+from homeassistant.components.zeroconf import async_get_instance
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from zeroconf import AddressResolverIPv4, IPVersion
 
 from .client import (
     AuthenticationFailed,
@@ -66,7 +69,14 @@ class Runtime:
         self.client.instance = instance_label(
             config.location_name, config.external_url, config.internal_url
         )
-        await self.client.connect(entry.unique_id)
+        original = entry.data
+        address = await self.client.connect_saved(entry.unique_id, self._resolve_address)
+        if address is not None:
+            if entry.data is not original or entry.disabled_by:
+                raise ConnectionFailed("Connection settings changed during address recovery")
+            self.hass.config_entries.async_update_entry(
+                entry, data={**original, CONF_HOST: address}
+            )
         identity = self.client.identity
         if identity is None:
             raise ConnectionFailed("Laptop identity is unavailable")
@@ -77,6 +87,22 @@ class Runtime:
                 entry, title=title, data={**entry.data, CONF_DEVICE_NAME: identity.name}
             )
         self._sync_device(entry, identity)
+
+    async def _resolve_address(self, name: str) -> IPv4Address | None:
+        """Ask for this connection only, using the existing Home Assistant mDNS sockets."""
+        resolver = AddressResolverIPv4(name)
+        try:
+            zeroconf = await async_get_instance(self.hass)
+            if not await resolver.async_request(zeroconf, 2000):
+                return None
+        except (OSError, TimeoutError):
+            return None
+        for raw in resolver.parsed_addresses(IPVersion.V4Only):
+            address = IPv4Address(raw)
+            if (address.is_private and not address.is_loopback and not address.is_link_local
+                    and address.packed[0] != 0 and not address.is_reserved):
+                return address
+        return None
 
     @callback
     def _sync_device(self, entry: PCManagerEntry, identity: Identity) -> None:

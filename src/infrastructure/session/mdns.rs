@@ -5,7 +5,8 @@ use std::{
     time::Duration,
 };
 
-use super::discovery::Announcement;
+use super::config::Settings;
+use super::discovery::{Announcement, address_reply};
 use super::interfaces::Link;
 use crate::device_identity::Device;
 use interprocess_communication::integrations::PairingState;
@@ -27,13 +28,15 @@ pub async fn publish(
     port: u16,
     addresses: Vec<Link>,
     gate: watch::Receiver<PairingState>,
+    settings: watch::Receiver<Arc<Settings>>,
 ) {
     let mut tasks = JoinSet::new();
     for link in addresses {
         let local = gate.clone();
+        let settings = settings.clone();
         let device = device.clone();
         tasks.spawn(async move {
-            if let Err(error) = link_service(&device, port, link, local).await {
+            if let Err(error) = link_service(&device, port, link, local, settings).await {
                 eprintln!("Koba Home Assistant IPv4 discovery on {}: {error}", link.ip);
             }
         });
@@ -46,6 +49,7 @@ async fn link_service(
     port: u16,
     link: Link,
     gate: watch::Receiver<PairingState>,
+    settings: watch::Receiver<Arc<Settings>>,
 ) -> io::Result<()> {
     let publisher = Publisher {
         socket: socket(link)?,
@@ -53,7 +57,7 @@ async fn link_service(
         destination: SocketAddrV4::new(GROUP, PORT),
         link,
     };
-    publisher.run(gate).await
+    publisher.run(gate, &settings).await
 }
 
 /// Dropping the invitation also withdraws the DNS-SD record.
@@ -103,7 +107,11 @@ impl Publisher {
         }
     }
 
-    async fn run(&self, mut gate: watch::Receiver<PairingState>) -> io::Result<()> {
+    async fn run(
+        &self,
+        mut gate: watch::Receiver<PairingState>,
+        settings: &watch::Receiver<Arc<Settings>>,
+    ) -> io::Result<()> {
         let mut advertise = announcement_timer();
         let mut packet = [0; MAX_PACKET];
         let mut open = gate.borrow_and_update().open();
@@ -118,10 +126,35 @@ impl Publisher {
                 received = self.socket.recv_from(&mut packet) => {
                     let (size, source) = received?;
                     let allowed = gate.borrow().open();
-                    if allowed { self.answer(source, &packet[..size]).await?; }
+                    self.home_query(source, &packet[..size], settings, allowed).await?;
                 }
             }
         }
+    }
+
+    async fn home_query(
+        &self,
+        source: SocketAddr,
+        packet: &[u8],
+        settings: &watch::Receiver<Arc<Settings>>,
+        pairing: bool,
+    ) -> io::Result<()> {
+        let Some(peer) = self.local_peer(source) else {
+            return Ok(());
+        };
+        let response = address_reply(
+            packet,
+            self.link.ip,
+            &settings.borrow().home_assistant,
+            peer.port() != PORT,
+        );
+        if let Some((reply, unicast)) = response {
+            let target = if unicast { peer } else { self.destination };
+            self.socket.send_to(&reply, target).await?;
+        } else if pairing {
+            self.answer(source, packet).await?;
+        }
+        Ok(())
     }
 
     async fn transition(
