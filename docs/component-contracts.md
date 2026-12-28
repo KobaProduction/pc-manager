@@ -59,6 +59,20 @@ with their request token after both local-device and firmware read jobs finish.
 Cached/intermediate snapshots and acknowledgements for other tokens do not complete
 the requesting client's wait. A bounded deadline and disconnect produce typed
 TimedOut/Unavailable outcomes; timeout never implies cancellation of native calls.
+Firmware readings preserve individual failures across both IPC boundaries.
+The optional snapshot field `firmwareWarning` conveys a separate control
+condition without erasing observations. Codes 19–23 mean denied write access,
+unsettled write, missing saved charge policy, unreadable policy and drift
+respectively. The machine response reports write eligibility for the requesting
+pipe. Eligibility never replaces authorization at command time.
+
+Codes 11–15 identify unavailable WMI, denied WMI access, WMI timeout, missing
+or failed BIOS provider and WMI read failure. Codes 16–18 identify a machine
+request timeout, service access denial and a generic firmware read failure.
+A failed reading replaces its old value and removes the corresponding capability.
+A busy request preserves the last reading. A missing reply after a firmware write
+leaves the outcome unknown and never authorizes replay.
+
 Refresh progress is separate from command execution, so status reads do not disable
 device controls. GUI operation errors use explicit presentation error signals and
 closeable dialogs, rather than layout-changing success/pending/error rows.

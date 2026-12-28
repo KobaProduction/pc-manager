@@ -41,6 +41,16 @@ pub struct WriteRequest {
     pub content: Vec<u8>,
 }
 
+impl Snapshot {
+    #[must_use]
+    pub fn phone_token(&self) -> Option<[u8; 32]> {
+        if self.status != Status::Ready {
+            return None;
+        }
+        decode(&self.content).ok()?.first()?.phone_token().copied()
+    }
+}
+
 impl WriteRequest {
     /// # Errors
     /// Returns the observed failure, a content conflict, invalid data, read-only status or a busy field.
@@ -114,6 +124,15 @@ impl Draft {
         } else {
             Ok(self.expected.clone())
         }
+    }
+
+    /// # Errors
+    /// Returns invalid data if the resulting message cannot be encoded.
+    pub fn enable_phone(&mut self, nonce: &[u8; 32]) -> Result<(), Status> {
+        if let Some(index) = self.records.iter().position(|r| r.phone_token().is_some()) {
+            return self.move_record(index, 0);
+        }
+        self.insert(0, Record::phone(nonce))
     }
 
     /// # Errors
@@ -212,6 +231,19 @@ mod tests {
             ..Default::default()
         };
         (snapshot, factory)
+    }
+    #[test]
+    fn phone_tag_launches_first_without_losing_vendor_data_or_changing_an_existing_token() {
+        let (snapshot, factory) = tag_with_vendor_record();
+        let mut draft = Draft::from_snapshot(&snapshot).unwrap();
+        draft.enable_phone(&[3; 32]).unwrap();
+        draft.enable_phone(&[4; 32]).unwrap();
+        let request = draft.prepare(&snapshot).unwrap();
+        let records = decode(&request.content).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].phone_token(), Some(&[3; 32]));
+        assert_eq!(records[0].kind, b"application/vnd.kobaproduction.pcmanager");
+        assert_eq!(records[1], factory);
     }
     #[test]
     fn editing_text_preserves_opaque_records_and_refuses_a_stale_or_busy_tag() {

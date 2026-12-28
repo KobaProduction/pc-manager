@@ -63,6 +63,7 @@ fn snapshot() -> DeviceSnapshot {
         revision: 1,
         profile: None,
         telemetry: Observation::Unsupported,
+        firmware_warning: None,
         charge_limit: Observation::Ready(ChargeLimit::Full),
         performance: Observation::Ready(PerformanceProfile::Balanced),
         microphone_muted: Observation::Unsupported,
@@ -153,6 +154,7 @@ fn assert_stable(tray: bool, command: &Control) {
         completed,
         pending: false,
         outcome: None,
+        charge_request: false,
     };
     let fixture = Fixture::default();
     let idle = fixture.render(&mut controls, tray);
@@ -162,4 +164,18 @@ fn assert_stable(tray: bool, command: &Control) {
     reply.send(Outcome::Unconfirmed).unwrap();
     controls.receive();
     assert_eq!(fixture.render(&mut controls, tray), idle);
+}
+
+#[test]
+fn wmi_outage_removes_only_firmware_actions() {
+    let mut state = snapshot();
+    let issue = domain::firmware::FirmwareIssue::WmiUnavailable;
+    state.charge_limit = Observation::FirmwareError(issue);
+    state.performance = Observation::FirmwareError(issue);
+    assert!(has_device_controls(&state, false));
+    assert!(display_state(&state).is_some());
+    state.display_modes.clear();
+    assert!(!has_device_controls(&state, false));
+    state.performance = Observation::Ready(PerformanceProfile::Balanced);
+    assert!(has_device_controls(&state, false));
 }

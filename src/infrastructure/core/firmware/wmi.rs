@@ -2,7 +2,7 @@ use std::{mem::ManuallyDrop, ptr};
 
 use windows::{
     Win32::{
-        Foundation::{E_ACCESSDENIED, RPC_E_CHANGED_MODE},
+        Foundation::RPC_E_CHANGED_MODE,
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -19,18 +19,17 @@ use windows::{
                 VT_ARRAY, VT_BSTR, VT_UI1, VT_UI2, VariantChangeType, VariantClear,
             },
             Wmi::{
-                CIM_FLAG_ARRAY, CIM_UINT8, IEnumWbemClassObject, IWbemClassObject, IWbemContext,
-                IWbemLocator, IWbemServices, WBEM_E_ACCESS_DENIED, WBEM_E_INVALID_CLASS,
-                WBEM_E_INVALID_NAMESPACE, WBEM_E_NOT_FOUND, WBEM_FLAG_CONNECT_USE_MAX_WAIT,
+                CIM_FLAG_ARRAY, CIM_UINT8, IEnumWbemClassObject, IWbemCallResult, IWbemClassObject,
+                IWbemContext, IWbemLocator, IWbemServices, WBEM_FLAG_CONNECT_USE_MAX_WAIT,
                 WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE,
                 WBEM_S_TIMEDOUT, WbemLocator,
             },
         },
     },
-    core::{BSTR, Error, PCWSTR, w},
+    core::{BSTR, HRESULT, Interface, PCWSTR, Type, w},
 };
 
-use super::{Fault, Sensor};
+use super::{Fault, FirmwareIssue, Sensor};
 
 const WAIT_MS: i32 = 3_000;
 const ARRAY_OF_BYTES: VARENUM = VARENUM(VT_ARRAY.0 | VT_UI1.0);
@@ -45,7 +44,7 @@ pub(super) struct Reader {
 impl Reader {
     pub(super) fn open() -> Result<Self, Fault> {
         let apartment = Apartment::enter()?;
-        let services = connect()?;
+        let services = connect().map_err(super::errors::connection_fault)?;
         let path = active_path(&services)?;
         let signature = signature(&services)?;
         Ok(Self {
@@ -88,12 +87,31 @@ impl Reader {
                 None,
                 Some(&raw mut pending),
             )?;
-            Ok(pending.ok_or(Fault::Failed)?.GetResultObject(WAIT_MS)?)
+            result_object(&pending.ok_or(Fault::Failed)?)
         }
     }
 
     pub(super) fn request(&self, sensor: Sensor) -> Result<[u8; 32], Fault> {
         self.exchange(&sensor.request(), false)
+    }
+}
+
+fn check_wait(status: HRESULT) -> Result<(), Fault> {
+    if status.0 == WBEM_S_TIMEDOUT.0 {
+        return Err(Fault::Access(FirmwareIssue::WmiTimedOut));
+    }
+    status.ok().map_err(Fault::from)
+}
+
+#[allow(unsafe_code)]
+fn result_object(call: &IWbemCallResult) -> Result<IWbemClassObject, Fault> {
+    let mut output = ptr::null_mut();
+    // The projected getter loses WBEM_S_TIMEDOUT (a success HRESULT with no object).
+    // The call stays alive through the wait. Only a completed call transfers an owned object.
+    unsafe {
+        let status = (call.vtable().GetResultObject)(call.as_raw(), WAIT_MS, &raw mut output);
+        check_wait(status)?;
+        Ok(Type::from_abi(output)?)
     }
 }
 
@@ -190,7 +208,7 @@ fn unique_path(objects: &IEnumWbemClassObject) -> Result<BSTR, Fault> {
     let mut path = None;
     for _ in 0..32 {
         let Some(item) = next_instance(objects)? else {
-            return path.ok_or(Fault::Unavailable);
+            return path.ok_or(Fault::Access(FirmwareIssue::ProviderUnavailable));
         };
         let name = Variant::read(&item, w!("InstanceName"))?.text();
         if name.is_some_and(|name| is_mifs(&name.to_string())) {
@@ -213,10 +231,7 @@ fn next_instance(objects: &IEnumWbemClassObject) -> Result<Option<IWbemClassObje
     let mut returned = 0;
     // The slot and count remain live until the synchronous enumeration call returns.
     let status = unsafe { objects.Next(WAIT_MS, &mut items, &raw mut returned) };
-    if status.0 == WBEM_S_TIMEDOUT.0 {
-        return Err(Fault::Failed);
-    }
-    status.ok()?;
+    check_wait(status)?;
     if returned == 0 {
         return Ok(None);
     }
@@ -412,21 +427,24 @@ impl Drop for ArrayData {
     }
 }
 
-impl From<Error> for Fault {
-    fn from(error: Error) -> Self {
-        let code = error.code().0;
-        if [E_ACCESSDENIED.0, WBEM_E_ACCESS_DENIED.0].contains(&code) {
-            Fault::Denied
-        } else if [
-            WBEM_E_INVALID_CLASS.0,
-            WBEM_E_INVALID_NAMESPACE.0,
-            WBEM_E_NOT_FOUND.0,
-        ]
-        .contains(&code)
-        {
-            Fault::Unavailable
-        } else {
-            Fault::Failed
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn successful_hresult_can_still_be_a_timeout() {
+        let timeout = HRESULT(WBEM_S_TIMEDOUT.0);
+        assert!(timeout.is_ok());
+        assert_eq!(
+            check_wait(timeout),
+            Err(Fault::Access(FirmwareIssue::WmiTimedOut))
+        );
+        assert_eq!(check_wait(HRESULT(0)), Ok(()));
+    }
+
+    #[test]
+    fn lost_reply_never_implies_a_safe_write_retry() {
+        let fault = Fault::Access(FirmwareIssue::WmiTimedOut);
+        assert_eq!(submitted_fault(fault, false), fault);
+        assert_eq!(submitted_fault(fault, true), Fault::Unknown);
     }
 }

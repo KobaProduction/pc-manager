@@ -51,22 +51,28 @@ impl PanelState {
         .inner
     }
     fn body(&self, ui: &mut Ui, controls: Option<&mut Controls>) {
-        if let Some(ViewState::Observing {
+        let Some(ViewState::Observing {
             snapshot, health, ..
         }) = &self.devices
-        {
-            if let Some(controls) = controls {
-                let view = DeviceView {
-                    snapshot,
-                    health: *health,
-                };
-                self.controls(ui, controls, view);
-            }
-            if *health == RuntimeHealth::Ready {
-                return;
-            }
+        else {
+            self.warning(ui);
+            return;
+        };
+        if *health != RuntimeHealth::Ready || snapshot.firmware_issue().is_some() {
+            self.warning(ui);
+        } else if let Some(control) = controls.as_deref() {
+            control.show_error(ui, self.locale);
         }
-        ui.label(connection_label(self.locale, self.devices.as_ref()));
+        if let Some(control) = controls {
+            let health = *health;
+            let view = DeviceView { snapshot, health };
+            self.controls(ui, control, view);
+        }
+    }
+
+    fn warning(&self, ui: &mut Ui) {
+        let message = connection_label(self.locale, self.devices.as_ref());
+        ui.colored_label(ui.visuals().error_fg_color, message);
     }
 
     fn controls(&self, ui: &mut Ui, controls: &mut Controls, device: DeviceView<'_>) {
@@ -76,7 +82,8 @@ impl PanelState {
         let Some(settings) = &view.snapshot else {
             return;
         };
-        let ready = device.health == RuntimeHealth::Ready;
+        let ready =
+            device.health == RuntimeHealth::Ready && !device.snapshot.firmware_write_blocked();
         crate::presets::dashboard(ui, self.locale, view, controls, ready);
         controls.show(ui, self.locale, device, Surface::Dashboard(settings));
     }
@@ -307,5 +314,49 @@ impl eframe::App for Dashboard {
     }
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         visuals.panel_fill.to_normalized_gamma_f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::{
+        ChargeLimit, DeviceSnapshot, Observation, firmware::FirmwareIssue,
+        preferences::LanguagePreference,
+    };
+
+    fn read_only_snapshot() -> DeviceSnapshot {
+        DeviceSnapshot {
+            revision: 1,
+            profile: None,
+            telemetry: Observation::Unsupported,
+            firmware_warning: Some(FirmwareIssue::WriteDenied),
+            charge_limit: Observation::Ready(ChargeLimit::Full),
+            performance: Observation::Unsupported,
+            microphone_muted: Observation::Unsupported,
+            internal_display_hz: Observation::Unsupported,
+            display_modes: Vec::new(),
+            monitors: Vec::new(),
+            energy_saver: Observation::Unsupported,
+            vendor_input: domain::shortcuts::InputState::Stopped,
+        }
+    }
+    #[test]
+    fn tray_shows_firmware_warning_without_hover_or_write() {
+        let snapshot = read_only_snapshot();
+        let panel = PanelState {
+            locale: Locale::default().with_preference(LanguagePreference::Russian),
+            devices: Some(ViewState::Observing {
+                snapshot,
+                health: RuntimeHealth::Ready,
+                refresh: interprocess_communication::RefreshState::Idle,
+            }),
+            preferences: None,
+        };
+        let output = Context::default().run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| panel.body(ui, None));
+        });
+        assert!(output.shapes.iter().any(|entry| matches!(&entry.shape,egui::Shape::Text(t) if t.galley.text().contains("BIOS доступен только для чтения"))));
+        output.drop_without_applying_deltas();
     }
 }

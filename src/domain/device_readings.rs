@@ -59,33 +59,59 @@ impl LocalReadings {
 pub enum FirmwareRead {
     Observed(FirmwareObservations),
     Busy,
-    Denied,
+    Error(crate::firmware::FirmwareIssue),
     Unavailable,
 }
 
 impl FirmwareRead {
     #[must_use]
     pub fn successful(&self) -> bool {
-        matches!(self, Self::Observed(value) if !read_failed(&value.charge_limit) && !read_failed(&value.performance))
+        matches!(self, Self::Observed(value) if value.firmware_warning.is_none() && !read_failed(&value.charge_limit) && !read_failed(&value.performance))
     }
 
     pub fn publish(self, state: &mut DeviceSnapshot) -> bool {
-        let (charge, performance) = match self {
+        let (warning, charge, performance) = match self {
             Self::Busy => return false,
-            Self::Observed(value) => (value.charge_limit, value.performance),
-            Self::Denied => (Observation::Denied, Observation::Denied),
-            Self::Unavailable => (Observation::Unavailable, Observation::Unavailable),
+            Self::Observed(value) => (
+                value.firmware_warning,
+                value.charge_limit,
+                value.performance,
+            ),
+            Self::Error(reason) => (
+                None,
+                Observation::FirmwareError(reason),
+                Observation::FirmwareError(reason),
+            ),
+            Self::Unavailable => (None, Observation::Unavailable, Observation::Unavailable),
         };
-        if state.charge_limit == charge && state.performance == performance {
+        state.update_firmware(warning, charge, performance)
+    }
+}
+
+impl DeviceSnapshot {
+    fn update_firmware(
+        &mut self,
+        warning: Option<crate::firmware::FirmwareIssue>,
+        charge: Observation<crate::ChargeLimit>,
+        performance: Observation<crate::PerformanceProfile>,
+    ) -> bool {
+        if self.firmware_warning == warning
+            && self.charge_limit == charge
+            && self.performance == performance
+        {
             return false;
         }
-        state.charge_limit = charge;
-        state.performance = performance;
-        state.revision += 1;
+        self.firmware_warning = warning;
+        self.charge_limit = charge;
+        self.performance = performance;
+        self.revision += 1;
         true
     }
 }
 
 fn read_failed<T>(sample: &Observation<T>) -> bool {
-    matches!(sample, Observation::Denied | Observation::Failed)
+    matches!(
+        sample,
+        Observation::Denied | Observation::Failed | Observation::FirmwareError(_)
+    )
 }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["src/application", "src/processes/core", "src/domain", "src/infrastructure/interprocess_communication", "src/processes/maintenance", "src/processes/manager", "src/processes/session", "src/processes/tray", "src/infrastructure/windows_native"]
+members = ["src/infrastructure/phone_protocol", "src/processes/android", "src/application", "src/processes/core", "src/domain", "src/infrastructure/interprocess_communication", "src/processes/maintenance", "src/processes/manager", "src/processes/session", "src/processes/tray", "src/infrastructure/windows_native"]
 default-members = ["src/processes/manager"]
 resolver = "3"
 
@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+phone-protocol = { path = "src/infrastructure/phone_protocol" }
 application = { path = "src/application" }
 embed-resource = "=3.0.12"
 domain = { path = "src/domain" }

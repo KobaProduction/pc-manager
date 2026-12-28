@@ -28,6 +28,7 @@ pub(super) async fn run(args: &[OsString]) -> io::Result<()> {
 fn installed(with_tray: bool, args: &[OsString]) -> io::Result<Launch> {
     let microphone = microphone(args)?;
     let runtime = InstalledRuntime::locate()?;
+    enable_service_check();
     let profile = profile::Profile::installed(&runtime)?;
     let settings = store::Store::open(&profile.path, None)?;
     let mode = Mode::Installed {
@@ -126,6 +127,13 @@ fn process_id(value: Option<&OsString>) -> io::Result<std::num::NonZeroU32> {
         .and_then(|pid| pid.to_str())
         .and_then(|pid| pid.parse().ok())
         .ok_or_else(usage_error)
+}
+
+fn enable_service_check() {
+    if let Err(error) = interprocess_communication::machine::allow_service_identity_check() {
+        // Keep local controls available. The authenticated firmware read reports write access.
+        eprintln!("Cannot enable machine service identity checks: {error}");
+    }
 }
 
 #[cfg(test)]

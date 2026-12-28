@@ -274,6 +274,7 @@ fn snapshot_frame(identity: &BuildIdentity, snapshot: &DeviceSnapshot) -> Value 
         "energySaver":energy_frame(snapshot),
         "microphone":microphone_frame(snapshot),
         "display":display_frame(snapshot),
+        "firmwareWarning":snapshot.firmware_warning.map(crate::wire::firmware_errors::encode),
         "battery":limit_frame(snapshot),
         "performance":performance_frame(snapshot),
         "vendorInput": {"status": snapshot.vendor_input as u8},

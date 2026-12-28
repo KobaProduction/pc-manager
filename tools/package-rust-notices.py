@@ -33,6 +33,8 @@ def notices(package):
         if directory.is_dir()
         for path in directory.iterdir() if path.is_file() and pattern.match(path.name)
     }
+    if package['name'] == 'openh264-sys2':
+        files.add(root / 'upstream' / 'LICENSE')
     if license_file := package['license_file']:
         files.add(root / license_file)
     for path in sorted(files):
@@ -53,5 +55,12 @@ def write_notices(metadata, output):
 if __name__ == '__main__':
     with Path(sys.argv[1]).open(encoding='utf-8-sig') as source:
         metadata = json.load(source)
+    if len(sys.argv) == 4:
+        package, = (item for item in metadata['packages']
+                    if item['name'] == sys.argv[3] and item['id'] in metadata['workspace_members'])
+        metadata['workspace_members'] = [package['id']]
+    else:
+        mobile = {item['id'] for item in metadata['packages'] if item['name'] == 'pc-manager-android'}
+        metadata['workspace_members'] = [item for item in metadata['workspace_members'] if item not in mobile]
     with Path(sys.argv[2]).open('w', encoding='utf-8', newline='\n') as output:
         write_notices(metadata, output)

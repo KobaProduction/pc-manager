@@ -10,3 +10,12 @@ __pycache__/
 *.log
 .env
 /.codex/
+
+# Android release credentials
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.signing.json
+.env.*
+!.env.example

@@ -5,6 +5,7 @@ pub mod integration_settings;
 pub mod mcp_sessions;
 pub mod nfc;
 pub mod pairing;
+pub mod phone;
 pub mod preference_changes;
 pub mod remote_requests;
 pub mod remote_status;

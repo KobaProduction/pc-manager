@@ -1,5 +1,8 @@
 """Exercise versioning against isolated real Git histories."""
+import hashlib
 import importlib.util
+import json
+import zipfile
 from pathlib import Path
 import subprocess
 import sys
@@ -21,7 +24,8 @@ class GitVersionTests(unittest.TestCase):
         self.git("config", "user.name", "Version Test")
         self.git("config", "user.email", "version-test@example.invalid")
         self.git("config", "core.autocrlf", "false")
-        (self.source / "source.txt").write_text("initial\n", encoding="utf-8")
+        (self.source / "src").mkdir()
+        (self.source / "src/source.txt").write_text("initial\n", encoding="utf-8")
         self.git("add", ".")
         self.git("commit", "-qm", "initial")
         self.git("tag", "v1.2.3-alpha.7")
@@ -41,7 +45,7 @@ class GitVersionTests(unittest.TestCase):
         self.assertEqual(identity, self.identity())
 
     def test_commit_advances_patch_and_tagging_preserves_identity(self):
-        (self.source / "source.txt").write_text("next\n", encoding="utf-8")
+        (self.source / "src/source.txt").write_text("next\n", encoding="utf-8")
         self.git("commit", "-qam", "next")
         before = self.identity()
         self.assertEqual(before["displayVersion"], "1.2.4")
@@ -52,7 +56,7 @@ class GitVersionTests(unittest.TestCase):
 
     def test_dirty_state_staging_and_untracked_changes(self):
         clean = self.identity()
-        (self.source / "source.txt").write_text("edited\n", encoding="utf-8")
+        (self.source / "src/source.txt").write_text("edited\n", encoding="utf-8")
         edited = self.identity()
         self.assertNotEqual(edited["build"], clean["build"])
         self.assertLessEqual(len(edited["build"]), 96)
@@ -68,7 +72,7 @@ class GitVersionTests(unittest.TestCase):
         self.assertNotEqual(first["packageSuffix"], changed["packageSuffix"])
 
     def test_local_package_name_includes_commit_and_content_identity(self):
-        (self.source / "source.txt").write_text("edited\n", encoding="utf-8")
+        (self.source / "src/source.txt").write_text("edited\n", encoding="utf-8")
         before = self.identity()
         self.git("commit", "--allow-empty", "-qm", "new base")
         after = self.identity()
@@ -80,7 +84,7 @@ class GitVersionTests(unittest.TestCase):
         before = self.identity()["build"]
         self.git("add", ".")
         self.assertEqual(before, self.identity()["build"])
-        (self.source / "source.txt").rename(self.source / "renamed.txt")
+        (self.source / "src/source.txt").rename(self.source / "renamed.txt")
         renamed = self.identity()["build"]
         self.git("add", "-A")
         self.assertEqual(renamed, self.identity()["build"])
@@ -90,6 +94,118 @@ class GitVersionTests(unittest.TestCase):
         self.git("tag", "v2.0.0")
         self.assertEqual(self.identity()["displayVersion"], "2.0.0")
         self.assertEqual(self.identity()["channel"], "stable")
+
+    def commit_files(self, *files):
+        for name in files:
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as file:
+                file.write("content\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "change")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def versions(self):
+        return [versioning.resolve(self.source, component)["identity"]["version"]
+                for component in ("desktop", "android", "ha")]
+
+    def test_independent_releases_and_shared_protocol(self):
+        from release_plan import plan
+        self.commit_files("tools/component_versions.py", "docs/note.md")
+        self.assertEqual(self.versions(), ["1.2.3"] * 3)
+        base = self.git("rev-parse", "HEAD")
+        self.commit_files("custom_components/pc_manager/manifest.json")
+        self.assertEqual(self.versions(), ["1.2.3", "1.2.3", "1.2.4"])
+        self.assertEqual(plan(self.source, "push", "refs/heads/main", base), ("nightly", {"ha"}))
+        self.commit_files("src/processes/android/mobile.rs", "packaging/android/icon.png")
+        self.assertEqual(self.versions(), ["1.2.3", "1.2.4", "1.2.4"])
+        self.assertEqual(plan(self.source, "push", "refs/heads/main", base)[1], {"android", "ha"})
+        self.commit_files("src/infrastructure/phone_protocol/wire.rs")
+        self.assertEqual(self.versions(), ["1.2.4", "1.2.5", "1.2.4"])
+        self.git("tag", "v1.2.4")
+        self.assertEqual(self.versions(), ["1.2.4", "1.2.5", "1.2.4"])
+        self.git("tag", "android-v1.2.5")
+        self.assertEqual(plan(self.source, "push", "refs/tags/android-v1.2.5", ""), ("stable", {"android"}))
+        self.commit_files("src/processes/manager/main.rs")
+        self.assertEqual(self.versions(), ["1.2.5", "1.2.5", "1.2.4"])
+        self.git("tag", "android-v1.2.6")
+        with self.assertRaisesRegex(ValueError, "No android changes"):
+            plan(self.source, "push", "refs/tags/android-v1.2.6", "")
+
+    def test_dependency_changes_only_bump_consumers(self):
+        lock = self.source / "Cargo.lock"
+        for version in ("1", "2"):
+            lock.write_text(f'[[package]]\nname="pc-manager-android"\nversion="0"\n'
+                            f'dependencies=["ui"]\n[[package]]\nname="ui"\nversion="{version}"\n')
+            self.commit_files("tools/component_versions.py")
+        self.assertEqual(self.versions(), ["1.2.3", "1.2.5", "1.2.3"])
+
+    def test_dispatch_cannot_promote_a_tag(self):
+        from release_plan import plan
+        self.assertEqual(plan(self.source, "workflow_dispatch", "refs/heads/main", "", "ha"),
+                         ("nightly", {"ha"}))
+        with self.assertRaisesRegex(ValueError, "Manual Nightly"):
+            plan(self.source, "workflow_dispatch", "refs/tags/v1.2.3", "", "ha")
+
+    def test_workspace_changes_only_bump_consumers(self):
+        from component_versions import changed_between
+        (self.source / "Cargo.lock").write_text(
+            '[[package]]\nname="pc-manager-android"\nversion="0"\ndependencies=["ui"]\n'
+            '[[package]]\nname="ui"\nversion="1"\n')
+        workspace = self.source / "Cargo.toml"
+        workspace.write_text('[workspace.dependencies]\nandroid_ui={package="ui",version="1"}\n')
+        self.commit_files("tools/component_versions.py")
+        workspace.write_text('[workspace.dependencies]\nandroid_ui={package="ui",version="1.1"}\n')
+        self.commit_files()
+        self.assertEqual(changed_between(self.source, "HEAD^"), {"android"})
+        self.assertEqual(self.versions(), ["1.2.3", "1.2.5", "1.2.3"])
+
+    def test_ha_package_channel_and_layout(self):
+        from package_ha import package
+        self.commit_files("tools/component_versions.py", "docs/remote-control.md", "LICENSE",
+                          "custom_components/pc_manager/__init__.py",
+                          "custom_components/pc_manager/__pycache__/cached.pyc")
+        manifest = self.source / "custom_components/pc_manager/manifest.json"
+        manifest.write_text('{"version":"1.0.0"}')
+        (self.source / "hacs.json").write_text('{}')
+        self.commit_files()
+        self.git("tag", "ha-v1.2.5")
+        for channel, expected in (("nightly", "1.2.5b0"), ("stable", "1.2.5")):
+            output = self.source / channel
+            package(self.source, output, channel)
+            config = json.loads((output / "repository/hacs.json").read_text())
+            self.assertTrue(config["zip_release"])
+            with zipfile.ZipFile(output / config["filename"]) as archive:
+                self.assertEqual(set(archive.namelist()), {"manifest.json", "__init__.py"})
+                self.assertEqual(json.loads(archive.read("manifest.json"))["version"], expected)
+            self.assertEqual(json.loads(manifest.read_text())["version"], "1.0.0")
+
+    def test_only_verified_assets_can_be_released(self):
+        from publish_product import validate
+        identity = versioning.resolve(self.source, "android", "nightly")["identity"]
+        apk = self.source / "example.apk"
+        apk.write_bytes(b"test")
+        identity.update(androidPackage="com.kobaproduction.pcmanager.nightly", abi=["arm64-v8a", "x86_64"],
+                        artifactSha256=hashlib.sha256(apk.read_bytes()).hexdigest())
+        sidecar = self.source / "example.apk.identity.json"
+        arguments = (self.source, "android", "nightly", identity["commit"], identity["releaseTag"])
+        sidecar.write_text(json.dumps(identity))
+        self.assertEqual(validate(*arguments), [apk, sidecar])
+        for invalid in ({"dirty": True}, {"channel": "stable"}, {"abi": ["x86_64"]},
+                        {"artifactSha256": "0"*64}, {"component": "desktop"}):
+            sidecar.write_text(json.dumps({**identity, **invalid}))
+            with self.assertRaises(ValueError):
+                validate(*arguments)
+
+    def test_merge_counts_once_even_with_multiple_commits(self):
+        self.commit_files("tools/component_versions.py")
+        branch = self.git("branch", "--show-current")
+        self.git("switch", "-qc", "feature")
+        self.commit_files("src/processes/android/example.rs")
+        self.commit_files("src/processes/android/other.rs")
+        self.git("switch", "-q", branch)
+        self.git("merge", "--no-ff", "-qm", "merge", "feature")
+        self.assertEqual(self.versions(), ["1.2.3", "1.2.4", "1.2.3"])
 
     def test_missing_tag_fails(self):
         self.git("tag", "-d", "v1.2.3-alpha.7")

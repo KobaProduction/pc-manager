@@ -1,0 +1,21 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@color/background" android:fillViewport="true" android:clipToPadding="false">
+    <LinearLayout style="@style/Stack" android:id="@+id/content" android:paddingTop="8dp" android:paddingBottom="24dp">
+        <LinearLayout style="@style/Row">
+            <ImageButton style="@style/Tool" android:id="@+id/back" android:src="@drawable/ic_back"
+                android:contentDescription="@string/back" android:visibility="gone" />
+            <ImageView android:id="@+id/logo" android:layout_width="32dp" android:layout_height="32dp"
+                android:src="@drawable/ic_brand" android:importantForAccessibility="no" />
+            <TextView style="@style/Label.Heading" android:id="@+id/brand" android:text="@string/brand"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="10dp" />
+            <ImageButton style="@style/Tool" android:id="@+id/settings" android:src="@drawable/ic_settings"
+                android:contentDescription="@string/settings" />
+        </LinearLayout>
+        <TextView style="@style/Label.Error" android:id="@+id/notice" />
+        <LinearLayout style="@style/Stack" android:id="@+id/sections" android:layout_marginTop="16dp">
+            <LinearLayout style="@style/Stack" android:id="@+id/primary" />
+            <LinearLayout style="@style/Stack" android:id="@+id/secondary" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

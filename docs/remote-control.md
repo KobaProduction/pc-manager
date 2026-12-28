@@ -216,7 +216,7 @@ from the Home Assistant host on the trusted network.
 
 For local development, copy `custom_components/pc_manager` into the Home
 Assistant configuration directory under `custom_components` and restart HA. Once
-a compatible revision is published, add the GitHub repository to HACS as a custom
+a compatible revision is published, add the [HACS distribution repository](releasing.md#hacs-distribution) as a custom
 repository of type Integration. Update the HACS integration and restart Home
 Assistant before using discovery or new pairing codes. For manual setup, enter the
 laptop host, port and copied pairing code from within Home Assistant. Existing

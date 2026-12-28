@@ -117,8 +117,8 @@ commits in `main`, Git tags and CI artifacts alone are not public updates.
 ## Version ownership
 
 Git is the single version source. Builds never assign or increment versions.
-The nearest first-parent version tag plus subsequent commits determines the numeric
-version; commit SHA and uncommitted-content hash determine payload compatibility.
+Each product advances from its Git baseline only for relevant first-parent changes.
+The commit SHA and uncommitted-content hash determine payload compatibility.
 Repeated builds of unchanged inputs keep the same identity. Local and CI builds use
 the same generated identity manifest. Major/minor changes and publication require explicit owner decisions. Preserve the
 independent remote research branch; it is not part of this implementation.

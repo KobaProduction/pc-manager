@@ -14,6 +14,16 @@ impl Manager {
         let refresh = self.locale.text("Refresh", "Обновить");
         page_header(ui, title, |ui| self.connection_action(ui, state, refresh));
         render_device_status(ui, self.locale, state);
+        if let Some(ViewState::Observing {
+            health: domain::RuntimeHealth::Ready,
+            snapshot,
+            ..
+        }) = state
+            && snapshot.firmware_issue().is_none()
+            && let Some(controls) = &self.controls
+        {
+            controls.show_error(ui, self.locale);
+        }
     }
 
     pub(super) fn overview(&mut self, ui: &mut Ui, state: Option<&ViewState>) {

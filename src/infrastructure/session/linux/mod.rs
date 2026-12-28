@@ -182,6 +182,7 @@ fn empty_snapshot() -> DeviceSnapshot {
         revision: 0,
         profile: None,
         telemetry: Observation::Unavailable,
+        firmware_warning: None,
         charge_limit: Observation::NotImplemented,
         performance: Observation::NotImplemented,
         microphone_muted: Observation::NotImplemented,

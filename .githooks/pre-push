@@ -3,12 +3,17 @@ set -eu
 cd "$(git rev-parse --show-toplevel)"
 
 while read -r local_ref local_sha remote_ref remote_sha; do
-    [ "$remote_ref" = refs/heads/release ] || continue
-    [ "$local_ref" != "(delete)" ] || continue
-
-    main_ref=$(git ls-remote --exit-code --refs "$2" refs/heads/main)
-    if [ "$local_sha" != "$(printf '%s\n' "$main_ref" | cut -f1)" ]; then
-        echo 'Push the reviewed commit to main first. Wait for Desktop CI before promoting it to release.' >&2
+    case "$remote_ref" in
+        refs/tags/v[0-9]*|refs/tags/android-v[0-9]*|refs/tags/ha-v[0-9]*) ;;
+        *) continue ;;
+    esac
+    if [ "$local_ref" = "(delete)" ] || [ "$remote_sha" != 0000000000000000000000000000000000000000 ]; then
+        echo 'Stable tags are immutable.' >&2
+        exit 1
+    fi
+    main_ref=$(git ls-remote --exit-code --refs "$2" refs/heads/main | cut -f1)
+    if ! git merge-base --is-ancestor "$local_sha^{commit}" "$main_ref"; then
+        echo 'Stable tags require a commit already integrated into main.' >&2
         exit 1
     fi
 done

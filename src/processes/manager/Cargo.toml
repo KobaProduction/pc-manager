@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+qrcodegen = "=1.8.0"
 application.workspace = true
 eframe.workspace = true
 getrandom = "=0.4.3"

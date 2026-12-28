@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/Row.Tap" android:layout_marginTop="10dp">
+    <ImageView style="@style/Icon" android:id="@+id/icon" android:src="@drawable/ic_pc" />
+    <LinearLayout style="@style/Stack" android:layout_width="0dp" android:layout_weight="1"
+        android:layout_marginHorizontal="12dp">
+        <TextView style="@style/Label" android:id="@+id/title" android:fontFamily="sans-serif-medium"
+            android:maxLines="2" android:ellipsize="end" />
+        <TextView style="@style/Label.Note" android:id="@+id/subtitle" android:layout_marginTop="3dp" />
+    </LinearLayout>
+    <ImageView android:layout_width="20dp" android:layout_height="20dp"
+        android:src="@drawable/ic_next" android:importantForAccessibility="no" />
+</LinearLayout>

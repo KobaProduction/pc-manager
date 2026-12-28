@@ -1,3 +1,5 @@
+#[path = "controls/feedback.rs"]
+mod feedback;
 #[path = "controls/performance.rs"]
 mod performance;
 #[cfg(all(test, any(windows, target_os = "linux")))]
@@ -37,7 +39,8 @@ pub struct Controls {
     requests: mpsc::Sender<Control>,
     completed: desktop::Receiver<Outcome>,
     pending: bool,
-    outcome: Option<Outcome>,
+    outcome: Option<(Outcome, std::time::Instant)>,
+    charge_request: bool,
 }
 
 impl Controls {
@@ -58,6 +61,7 @@ impl Controls {
             completed: worker.completed,
             pending: false,
             outcome: None,
+            charge_request: false,
         }
     }
 
@@ -113,43 +117,8 @@ impl Controls {
     pub(crate) fn receive(&mut self) {
         while let Ok(outcome) = self.completed.try_recv() {
             self.pending = false;
-            self.outcome = Some(outcome);
+            self.outcome = Some((outcome, std::time::Instant::now()));
         }
-    }
-
-    pub(crate) fn paint_feedback(&self, ui: &Ui, slot: egui::Response, locale: Locale) {
-        let (role, label) = if self.pending {
-            let area = egui::Rect::from_center_size(slot.rect.center(), egui::Vec2::splat(13.0));
-            egui::Spinner::new().paint_at(ui, area);
-            (
-                egui::Role::ProgressIndicator,
-                locale.text("Applying change", "Применяется изменение"),
-            )
-        } else if let Some(error) = self.error_text(locale) {
-            paint_error(ui, &slot);
-            (egui::Role::Label, error)
-        } else {
-            return;
-        };
-        slot.widget_info(|| egui::WidgetInfo::labeled(role, true, label));
-        slot.on_hover_text(label);
-    }
-
-    fn error_text(&self, locale: Locale) -> Option<&'static str> {
-        Some(match self.outcome? {
-            Outcome::Accepted | Outcome::Confirmed => return None,
-            Outcome::Denied => locale.text("Access denied", "Доступ запрещён"),
-            Outcome::Incompatible => {
-                locale.text("Incompatible components", "Несовместимые компоненты")
-            }
-            Outcome::Unknown | Outcome::Unconfirmed => {
-                locale.text("Change not confirmed", "Изменение не подтверждено")
-            }
-            _ => locale.text(
-                "Could not change the setting",
-                "Не удалось изменить настройку",
-            ),
-        })
     }
 
     pub(crate) fn available(&self) -> bool {
@@ -160,19 +129,19 @@ impl Controls {
         if self.pending {
             return;
         }
+        self.charge_request = matches!(command, Control::Firmware(FirmwareCommand::ChargeLimit(_)));
         self.pending = self.requests.try_send(command).is_ok();
-        self.outcome = (!self.pending).then_some(Outcome::Busy);
+        self.outcome = (!self.pending).then(|| (Outcome::Busy, std::time::Instant::now()));
     }
 }
 
-fn paint_error(ui: &Ui, slot: &egui::Response) {
-    ui.painter().text(
-        slot.rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "!",
-        egui::FontId::proportional(14.0),
-        ui.visuals().warn_fg_color,
-    );
+fn firmware_row(
+    ui: &mut Ui,
+    snapshot: &DeviceSnapshot,
+    render: impl FnOnce(&mut Ui) -> Option<Control>,
+) -> Option<Control> {
+    ui.add_enabled_ui(!snapshot.firmware_write_blocked(), render)
+        .inner
 }
 
 fn dashboard_controls(
@@ -192,7 +161,8 @@ fn dashboard_controls(
     if sections.has(2)
         && let Observation::Ready(current) = snapshot.charge_limit
     {
-        command = dashboard_charge(ui, locale, current).or(command);
+        command =
+            firmware_row(ui, snapshot, |ui| dashboard_charge(ui, locale, current)).or(command);
     }
     command
 }
@@ -206,7 +176,7 @@ fn dashboard_profile(
     if sections.has(0)
         && let Observation::Ready(current) = snapshot.performance
     {
-        return performance(ui, locale, current, true);
+        return firmware_row(ui, snapshot, |ui| performance(ui, locale, current, true));
     }
     None
 }
@@ -267,14 +237,18 @@ impl Rows {
         let Observation::Ready(current) = snapshot.charge_limit else {
             return None;
         };
-        setting_row(ui, self.labels[0], self.width, |ui| charge(ui, current))
+        setting_row(ui, self.labels[0], self.width, |ui| {
+            firmware_row(ui, snapshot, |ui| charge(ui, current))
+        })
     }
     fn performance(&self, ui: &mut Ui, snapshot: &DeviceSnapshot) -> Option<Control> {
         let Observation::Ready(current) = snapshot.performance else {
             return None;
         };
         setting_row(ui, self.labels[1], self.width, |ui| {
-            performance(ui, self.locale, current, false)
+            firmware_row(ui, snapshot, |ui| {
+                performance(ui, self.locale, current, false)
+            })
         })
     }
     fn display(&self, ui: &mut Ui, snapshot: &DeviceSnapshot) -> Option<Control> {
@@ -379,11 +353,16 @@ fn toggle(ui: &mut Ui, name: &str, mut enabled: bool, on: &str, off: &str) -> Op
 }
 
 fn charge(ui: &mut Ui, current: ChargeLimit) -> Option<Control> {
-    let mut value = current;
+    let mut selection = None;
     for choice in [ChargeLimit::Protection80, ChargeLimit::Full] {
-        ui.selectable_value(&mut value, choice, format!("{}%", choice.percent()));
+        if ui
+            .selectable_label(current == choice, format!("{}%", choice.percent()))
+            .clicked()
+        {
+            selection = Some(Control::Firmware(FirmwareCommand::ChargeLimit(choice)));
+        }
     }
-    (value != current).then_some(Control::Firmware(FirmwareCommand::ChargeLimit(value)))
+    selection
 }
 
 fn dashboard_refresh(

@@ -1,0 +1,8 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <TextView style="@style/Label.Heading" android:text="@string/discovery" android:accessibilityHeading="true" />
+    <LinearLayout style="@style/Stack" android:layout_marginTop="14dp" android:paddingHorizontal="16dp"
+        android:paddingVertical="4dp" android:background="@drawable/panel">
+        <Switch style="@style/Toggle" android:id="@+id/discover" android:text="@string/find_pcs" />
+        <Switch style="@style/Toggle" android:id="@+id/nfc" android:text="@string/nfc_read" />
+    </LinearLayout>
+</merge>

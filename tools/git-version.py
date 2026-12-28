@@ -4,32 +4,21 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import re
+import os
 import subprocess
 import sys
 
 
-def git(source, *arguments, binary=False):
-    result = subprocess.run(
-        ["git", "-C", str(source), *arguments], capture_output=True, check=True
-    ).stdout
-    return result if binary else result.decode("utf-8").strip()
+sys.path.insert(0, str(Path(__file__).parent))
+from component_versions import PREFIX, git, release_tag, version_at_head
 
 
-def resolve(source):
+def resolve(source, product="desktop", channel="stable"):
     if git(source, "rev-parse", "--is-shallow-repository") != "false":
         raise ValueError("Versioning requires complete Git history and tags (fetch-depth: 0).")
-    tag = git(source, "describe", "--first-parent", "--tags", "--match", "v[0-9]*.[0-9]*.[0-9]*", "--abbrev=0")
-    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?", tag)
-    if not match:
-        raise ValueError(f"Unsupported Git version tag: {tag}")
+    tag, distance, version = version_at_head(source, product)
     revision = git(source, "rev-parse", "HEAD")
-    distance = int(git(source, "rev-list", "--count", "--first-parent", f"{tag}..HEAD"))
-    major, minor, patch = (int(match[index]) for index in (1, 2, 3))
-    version = f"{major}.{minor}.{patch + distance}"
-    channel = "stable"
-    sequence = 0
-    release_tag = f"v{version}"
+    tag_name = release_tag(product, channel, version)
     diff = git(source, "diff", "--no-ext-diff", "--no-renames", "--diff-filter=CDMRTUXB", "--binary", "HEAD", binary=True)
     added = git(source, "diff", "--no-ext-diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", "HEAD", binary=True)
     untracked = git(source, "ls-files", "--others", "--exclude-standard", "-z", binary=True)
@@ -56,9 +45,9 @@ def resolve(source):
     if branch.returncode == 0:
         inputs.append((source / git(source, "rev-parse", "--git-path", branch.stdout.decode().strip())).as_posix())
     return {
-        "identity": {"version": version, "displayVersion": release_tag[1:], "build": build,
+        "identity": {"version": version, "displayVersion": version, "build": build,
                      "commit": revision, "baseTag": tag, "distance": distance, "dirty": dirty,
-                     "channel": channel, "sequence": sequence, "releaseTag": release_tag,
+                     "channel": channel, "component": product, "sequence": 0, "releaseTag": tag_name,
                      "packageSuffix": suffix},
         "inputs": inputs,
         "gitDirectories": [(source / git(source, "rev-parse", "--git-path", "packed-refs")).parent.as_posix(),
@@ -69,9 +58,12 @@ def resolve(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--component", choices=PREFIX, default="desktop")
+    parser.add_argument("--channel", choices=("nightly", "stable"),
+                        default=os.environ.get("PC_MANAGER_CHANNEL", "stable"))
     arguments = parser.parse_args()
     try:
-        print(json.dumps(resolve(arguments.source.resolve()), ensure_ascii=True))
+        print(json.dumps(resolve(arguments.source.resolve(), arguments.component, arguments.channel), ensure_ascii=True))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"Git version resolution failed: {error}. Fetch version tags; no manual fallback is used.", file=sys.stderr)
         return 1

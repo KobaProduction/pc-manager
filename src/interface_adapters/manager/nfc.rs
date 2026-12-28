@@ -24,6 +24,8 @@ pub struct NfcPanel {
     form: Option<RecordForm>,
     confirmation: Option<WriteRequest>,
     generation: u64,
+    #[cfg(windows)]
+    pending_tap: Option<std::time::Instant>,
     file_busy: bool,
     writing: bool,
     recovery_required: bool,
@@ -31,6 +33,29 @@ pub struct NfcPanel {
 }
 
 impl NfcPanel {
+    #[cfg(windows)]
+    pub(crate) fn request_phone(&mut self) {
+        self.pending_tap = Some(std::time::Instant::now());
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn take_tap(&mut self) -> Option<String> {
+        use std::fmt::Write as _;
+        let requested = self.pending_tap?;
+        self.receive();
+        if self.state.status == Status::Unavailable && requested.elapsed().as_secs() < 10 {
+            return None;
+        }
+        self.pending_tap = None;
+        if requested.elapsed().as_secs() >= 10 || self.busy() || self.draft.is_some() {
+            return None;
+        }
+        let mut token = String::from("nfc:");
+        for byte in self.state.phone_token()? {
+            write!(token, "{byte:02x}").ok()?;
+        }
+        Some(token)
+    }
     pub(crate) fn open_preview(&mut self, edit: bool) -> bool {
         self.receive();
         let Ok(draft) = Draft::from_snapshot(&self.state) else {
@@ -60,6 +85,8 @@ impl NfcPanel {
             form: None,
             confirmation: None,
             generation: 0,
+            #[cfg(windows)]
+            pending_tap: None,
             file_busy: false,
             writing: false,
             recovery_required: false,
@@ -166,7 +193,9 @@ impl NfcPanel {
 
     fn apply_event(&mut self, event: Event) {
         match event {
-            Event::Observed(state) => self.state = state,
+            Event::Observed(state) => {
+                self.state = state;
+            }
             Event::Disconnected => self.state.status = Status::Unavailable,
             Event::Written(status) => self.written(status),
             Event::Refreshed(state) => self.refreshed(state),
@@ -243,12 +272,23 @@ impl NfcPanel {
         match action {
             Action::None => {}
             Action::Close => self.close(),
+            Action::PairPhone => self.add_phone(),
             Action::Add => self.form = Some(RecordForm::default()),
             Action::Record(change) => self.edit_record(change),
             Action::Import => self.file_task(FileOperation::Import(self.generation)),
             Action::Export => self.export(),
             Action::Confirm => self.confirmation = prepared,
             Action::Refresh => self.refresh(),
+        }
+    }
+
+    fn add_phone(&mut self) {
+        let mut nonce = [0u8; 32];
+        if let Some(draft) = &mut self.draft {
+            self.status = getrandom::fill(&mut nonce)
+                .map_err(|_| Status::Failed)
+                .and_then(|()| draft.enable_phone(&nonce))
+                .err();
         }
     }
 

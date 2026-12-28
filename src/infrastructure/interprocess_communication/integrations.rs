@@ -179,6 +179,12 @@ enum WireRequest {
     Watch,
     Change(ChangeDto),
     HoldPairing,
+    #[cfg(windows)]
+    Phone {
+        address: std::net::Ipv4Addr,
+        grants: PhoneGrants,
+        password: Option<String>,
+    },
     PairingCode,
 }
 
@@ -313,6 +319,10 @@ struct WirePermissions {
 
 #[cfg(any(windows, target_os = "linux"))]
 mod host;
+#[cfg(windows)]
+mod phone;
+#[cfg(windows)]
+pub use phone::{PhoneEvent, PhoneGrants, PhoneLease, PhoneRequest};
 
 #[cfg(any(windows, target_os = "linux"))]
 pub use host::{AdminJob, AdminOperation, IntegrationServer, PairingGate, PairingState};

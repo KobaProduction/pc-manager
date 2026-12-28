@@ -1,0 +1,20 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <LinearLayout style="@style/Row">
+        <TextView style="@style/Label.Title" android:text="@string/nearby" android:accessibilityHeading="true"
+            android:layout_width="0dp" android:layout_weight="1" />
+        <ImageButton style="@style/Tool" android:id="@+id/refresh" android:src="@drawable/ic_refresh"
+            android:contentDescription="@string/refresh" />
+    </LinearLayout>
+    <LinearLayout style="@style/Stack" android:id="@+id/devices" android:accessibilityLiveRegion="polite" />
+    <LinearLayout style="@style/Stack" android:id="@+id/empty" android:layout_marginTop="10dp"
+        android:padding="22dp" android:background="@drawable/panel" android:gravity="center">
+        <ImageView style="@style/Icon" android:src="@drawable/ic_wifi" />
+        <TextView style="@style/Label.Heading" android:id="@+id/search" android:gravity="center"
+            android:layout_marginTop="14dp" android:accessibilityLiveRegion="polite" />
+        <TextView style="@style/Label.Note" android:id="@+id/hint" android:gravity="center"
+            android:layout_marginTop="6dp" />
+        <Button style="@style/Action" android:id="@+id/retry" android:layout_marginTop="12dp"
+            android:layout_width="wrap_content" android:background="?android:attr/selectableItemBackground"
+            android:textColor="@color/accent" android:visibility="gone" />
+    </LinearLayout>
+</merge>

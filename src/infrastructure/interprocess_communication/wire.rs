@@ -1,3 +1,4 @@
+pub(crate) mod firmware_errors;
 use num_traits::ToPrimitive;
 use std::io;
 
@@ -146,6 +147,7 @@ struct WireSnapshot {
     device_profile: Option<WireProfile>,
     microphone: WireMicrophone,
     display: WireDisplayTopology,
+    firmware_warning: Option<u8>,
     battery: WireBattery,
     battery_telemetry: WireTelemetry,
     performance: WirePerformance,
@@ -268,6 +270,7 @@ impl WireSnapshot {
             revision: self.revision.parse().map_err(invalid)?,
             profile: self.device_profile.map(|v| std::sync::Arc::new(v.into())),
             telemetry: telemetry(&self.battery_telemetry),
+            firmware_warning: self.firmware_warning.and_then(firmware_errors::issue),
             charge_limit: self.battery.observation(),
             performance: self.performance.observation(),
             microphone_muted: self.microphone.observation(),
@@ -339,7 +342,7 @@ pub(crate) fn firmware_observation<T>(status: u8, value: Option<T>) -> Observati
         6 | 7 => Observation::Failed,
         8 => Observation::Unconfirmed,
         10 => Observation::OutcomeUnknown,
-        _ => Observation::Unavailable,
+        _ => firmware_errors::decode(status),
     }
 }
 
@@ -355,6 +358,7 @@ pub(crate) fn firmware_status<T>(state: &Observation<T>) -> u8 {
         Observation::Failed => 6,
         Observation::Unconfirmed => 8,
         Observation::OutcomeUnknown => 10,
+        Observation::FirmwareError(reason) => firmware_errors::encode(*reason),
     }
 }
 

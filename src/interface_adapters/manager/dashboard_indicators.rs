@@ -56,8 +56,8 @@ fn connection(ui: &mut Ui, locale: Locale, state: Option<&ViewState>) {
         state,
         Some(ViewState::Observing {
             health: RuntimeHealth::Ready,
-            ..
-        })
+            snapshot, ..
+        }) if snapshot.firmware_issue().is_none()
     );
     let label = if ready {
         locale.text("Background components ready", "Фоновые компоненты работают")
@@ -65,19 +65,15 @@ fn connection(ui: &mut Ui, locale: Locale, state: Option<&ViewState>) {
         connection_label(locale, state)
     };
     let (area, hover) = ui.allocate_exact_size(vec2(18.0, 20.0), egui::Sense::hover());
-    let color = connection_color(ui, state);
-    let stroke = Stroke::new(1.6, color);
+    let stroke = Stroke::new(1.6, connection_color(ui, ready));
     draw_plug(ui, area.center(), stroke, ready);
     describe(ui, hover, label);
 }
-fn connection_color(ui: &Ui, state: Option<&ViewState>) -> egui::Color32 {
-    if matches!(
-        state,
-        Some(ViewState::Offline(RuntimeHealth::VersionMismatch))
-    ) {
-        ui.visuals().warn_fg_color
-    } else {
+fn connection_color(ui: &Ui, ready: bool) -> egui::Color32 {
+    if ready {
         ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().error_fg_color
     }
 }
 fn draw_plug(ui: &Ui, center: Pos2, stroke: Stroke, ready: bool) {

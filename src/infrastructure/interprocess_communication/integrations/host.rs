@@ -12,6 +12,8 @@ use tokio::net::UnixStream as ServerSocket;
 use tokio::net::windows::named_pipe::NamedPipeServer as ServerSocket;
 
 pub enum AdminOperation {
+    #[cfg(windows)]
+    Phone(super::PhoneRequest),
     Change(Change),
     PairingCode,
 }
@@ -144,8 +146,22 @@ impl Peer {
         let mut frames = FramedRead::new(pipe, FrameCodec(LIMIT));
         let frame = bounded(next_frame(&mut frames)).await?;
         let envelope: Envelope<WireRequest> = serde_json::from_str(&frame).map_err(invalid)?;
-        match envelope.validate(&self.identity)? {
+        self.dispatch(frames, envelope.validate(&self.identity)?)
+            .await
+    }
+    async fn dispatch(
+        &mut self,
+        mut frames: FramedRead<ServerSocket, FrameCodec>,
+        request: WireRequest,
+    ) -> io::Result<()> {
+        match request {
             WireRequest::Read => self.send(&mut frames, self.public_reply(None)).await,
+            #[cfg(windows)]
+            WireRequest::Phone {
+                address,
+                grants,
+                password,
+            } => self.phone(frames, address, grants, password).await,
             WireRequest::Watch => self.watch(frames).await,
             WireRequest::HoldPairing => self.hold_pairing(frames).await,
             WireRequest::Change(ChangeDto(change)) => {
@@ -155,6 +171,82 @@ impl Peer {
             WireRequest::PairingCode => self.issue_code(&mut frames).await,
         }
     }
+    #[cfg(windows)]
+    async fn phone(
+        &self,
+        mut frames: FramedRead<ServerSocket, FrameCodec>,
+        address: std::net::Ipv4Addr,
+        grants: super::PhoneGrants,
+        password: Option<String>,
+    ) -> io::Result<()> {
+        let (approve, consent) = oneshot::channel();
+        let mut approve = Some(approve);
+        let mut updates = self
+            .phone_updates(address, grants, password, consent)
+            .await?;
+        loop {
+            let event = tokio::select! {
+                _=next_frame(&mut frames)=>return Ok(()),
+                item=updates.recv()=>item,
+            };
+            let Some(event) = event else { return Ok(()) };
+            let needs_consent = matches!(event, super::PhoneEvent::Approval(..));
+            self.send_phone_event(&mut frames, event).await?;
+            if needs_consent {
+                Self::confirm(&mut frames, &mut updates, approve.take()).await?;
+            }
+        }
+    }
+    #[cfg(windows)]
+    async fn send_phone_event(
+        &self,
+        frames: &mut FramedRead<ServerSocket, FrameCodec>,
+        event: super::PhoneEvent,
+    ) -> io::Result<()> {
+        let mut value = serde_json::to_value(event).map_err(invalid)?;
+        stamp(&mut value, &self.identity);
+        bounded(send_json(frames.get_mut(), value)).await?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    async fn confirm(
+        frames: &mut FramedRead<ServerSocket, FrameCodec>,
+        updates: &mut mpsc::Receiver<super::PhoneEvent>,
+        approve: Option<oneshot::Sender<()>>,
+    ) -> io::Result<()> {
+        tokio::select! {
+            reply=next_frame(frames)=>{
+                if reply? != "approve"{return Err(invalid("wrong consent"))}
+                approve.ok_or_else(||invalid("expired consent"))?.send(()).map_err(|()|invalid("expired consent"))
+            }
+            _=updates.recv()=>Err(invalid("disconnected")),
+        }
+    }
+    #[cfg(windows)]
+    async fn phone_updates(
+        &self,
+        address: std::net::Ipv4Addr,
+        grants: super::PhoneGrants,
+        password: Option<String>,
+        consent: oneshot::Receiver<()>,
+    ) -> io::Result<mpsc::Receiver<super::PhoneEvent>> {
+        let (events, updates) = mpsc::channel(4);
+
+        let op = AdminOperation::Phone(super::PhoneRequest {
+            address,
+            grants,
+            password,
+            approval: Some(consent),
+            events,
+        });
+        let (complete, wait) = oneshot::channel();
+        self.jobs
+            .try_send(AdminJob { op, complete })
+            .map_err(|_| io::Error::other("busy"))?;
+        bounded(async { wait.await.map_err(io::Error::other) }).await?;
+        Ok(updates)
+    }
+
     async fn watch(&mut self, mut frames: FramedRead<ServerSocket, FrameCodec>) -> io::Result<()> {
         loop {
             self.state.borrow_and_update();

@@ -13,13 +13,28 @@ use crate::{
 pub enum Target {
     Current,
     Overview,
+    #[cfg(windows)]
+    PhoneTap,
     Updates,
 }
 
 impl Target {
+    fn parse(value: &str) -> io::Result<Self> {
+        match value {
+            "current" => Ok(Self::Current),
+            #[cfg(windows)]
+            "phone-tap" => Ok(Self::PhoneTap),
+            "overview" => Ok(Self::Overview),
+            "updates" => Ok(Self::Updates),
+            _ => Err(invalid("unknown Manager activation")),
+        }
+    }
+
     fn line(self) -> &'static [u8] {
         match self {
             Self::Current => b"current\n",
+            #[cfg(windows)]
+            Self::PhoneTap => b"phone-tap\n",
             Self::Overview => b"overview\n",
             Self::Updates => b"updates\n",
         }
@@ -69,12 +84,7 @@ impl Host {
                 let mut frames = FramedRead::new(socket, FrameCodec(64));
                 let hello = serde_json::json!({"version": identity.version, "build": identity.build, "pid": std::process::id()});
                 bounded(send_json(frames.get_mut(), hello)).await?;
-                let target = match bounded(next_frame(&mut frames)).await?.as_str() {
-                    "current" => Target::Current,
-                    "overview" => Target::Overview,
-                    "updates" => Target::Updates,
-                    _ => return Err(invalid("unknown Manager activation")),
-                };
+                let target = Target::parse(&bounded(next_frame(&mut frames)).await?)?;
                 activate(target);
                 bounded(frames.get_mut().write_all(b"activated\n")).await
             }
@@ -157,11 +167,11 @@ mod tests {
             task,
             mut delivered,
         } = start().await;
-        let result = claim(&endpoint, build.clone(), Target::Updates)
-            .await
-            .unwrap();
-        assert!(result.is_none());
-        assert_eq!(delivered.recv().await, Some(Target::Updates));
+        for target in [Target::Updates, Target::PhoneTap] {
+            let result = claim(&endpoint, build.clone(), target).await.unwrap();
+            assert!(result.is_none());
+            assert_eq!(delivered.recv().await, Some(target));
+        }
         let incompatible = identity("2");
         let rejected = claim(&endpoint, incompatible, Target::Overview).await;
         assert!(rejected.is_err());

@@ -38,6 +38,8 @@ use crate::{
     wire::{FrameCodec, STATUS_FRAME_LIMIT, WireIdentity, WireProfile, invalid, send_json},
 };
 
+mod session_access;
+pub use session_access::allow_service_identity_check;
 mod authorization;
 use authorization::can_write;
 mod firmware;
@@ -130,6 +132,24 @@ impl MachineClient {
     /// # Errors
     /// Returns authentication, transport, compatibility, busy and firmware read errors.
     pub async fn firmware(self, expected: &BuildIdentity) -> io::Result<FirmwareObservations> {
+        self.read_firmware(expected, false).await
+    }
+
+    /// Check write admission on the same connection without sending a mutation.
+    /// # Errors
+    /// Returns the same transport and read errors as firmware diagnostics.
+    pub async fn session_firmware(
+        self,
+        expected: &BuildIdentity,
+    ) -> io::Result<FirmwareObservations> {
+        self.read_firmware(expected, true).await
+    }
+
+    async fn read_firmware(
+        self,
+        expected: &BuildIdentity,
+        session: bool,
+    ) -> io::Result<FirmwareObservations> {
         let (mut pipe, pid) = bounded(self.connect()).await?;
         let request = format!("PCM/1 FIRMWARE {} {}\n", expected.version, expected.build);
         bounded(pipe.write_all(request.as_bytes())).await?;
@@ -137,7 +157,9 @@ impl MachineClient {
         let frame = timeout(REFRESH_DEADLINE, next_frame(&mut reader)).await??;
         let reply: FirmwareReply = serde_json::from_str(&frame).map_err(invalid)?;
         reply.peer.verify(pid, expected)?;
-        reply.data.observations()
+        reply
+            .data
+            .sample(session && matches!(self, Self::Installed) && !reply.writer_allowed)
     }
 }
 
@@ -419,11 +441,12 @@ async fn firmware_reply(
         .strip_prefix("PCM/1 FIRMWARE ")
         .ok_or_else(|| invalid("unknown machine diagnostics request"))?;
     let data = reads.firmware(supplied, identity).await;
+    let writer_allowed = reads.mutate.is_some() && can_write(writer);
     bounded(send_json(
         writer,
         json!({
             "protocol": 1, "version": identity.version, "build": identity.build, "pid": pid,
-            "data": data
+            "data": data, "writer_allowed": writer_allowed
         }),
     ))
     .await
@@ -460,5 +483,6 @@ impl ReplyIdentity {
 struct FirmwareReply {
     #[serde(flatten)]
     peer: ReplyIdentity,
+    writer_allowed: bool,
     data: FirmwareResult,
 }

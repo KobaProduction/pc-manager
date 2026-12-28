@@ -62,3 +62,32 @@ fn failed_lookup_does_not_skip_the_next_daily_check() -> io::Result<()> {
     ));
     Ok(())
 }
+
+fn record(tag: &str, prerelease: bool) -> super::ReleaseRecord {
+    super::ReleaseRecord {
+        tag_name: tag.into(),
+        html_url: Url::parse(&format!(
+            "https://github.com/KobaProduction/pc-manager/releases/tag/{tag}"
+        ))
+        .unwrap(),
+        draft: false,
+        prerelease,
+        assets: Vec::new(),
+    }
+}
+#[test]
+fn desktop_channels_ignore_other_products_and_wrong_release_types() {
+    use super::Channel::{Nightly, Stable};
+    let cases = [
+        (Stable, "v1.2.23", false, true),
+        (Stable, "android-v2.0.0", false, false),
+        (Nightly, "desktop-nightly-1.2.23", true, true),
+        (Nightly, "desktop-nightly-1.2.23", false, false),
+        (Nightly, "android-nightly-2.0.0", true, false),
+        (Nightly, "v2.0.0", false, false),
+        (Stable, "desktop-nightly-2.0.0", true, false),
+    ];
+    for (channel, tag, beta, accept) in cases {
+        assert_eq!(channel.select(record(tag, beta)).is_some(), accept);
+    }
+}

@@ -130,14 +130,21 @@ impl State {
     }
 
     fn status_label(&self) -> &'static str {
-        let health = match self.health.as_ref().map(Observer::current) {
-            Some(ViewState::Observing { health, .. }) => Some(health),
+        let labels = match self.health.as_ref().map(Observer::current) {
+            Some(ViewState::Observing {
+                health: RuntimeHealth::Ready,
+                snapshot,
+                ..
+            }) => snapshot.firmware_issue().map_or_else(
+                || status_labels(Some(RuntimeHealth::Ready)),
+                crate::firmware_status::labels,
+            ),
+            Some(ViewState::Observing { health, .. }) => status_labels(Some(health)),
             Some(ViewState::Offline(RuntimeHealth::VersionMismatch)) => {
-                Some(RuntimeHealth::VersionMismatch)
+                status_labels(Some(RuntimeHealth::VersionMismatch))
             }
-            _ => None,
+            _ => status_labels(None),
         };
-        let labels = status_labels(health);
         if self.russian() { labels.1 } else { labels.0 }
     }
 
@@ -197,9 +204,10 @@ fn status_labels(health: Option<RuntimeHealth>) -> (&'static str, &'static str) 
         Some(RuntimeHealth::Ready) => {
             ("Background components ready", "Фоновые компоненты работают")
         }
-        Some(RuntimeHealth::CoreUnavailable) => {
-            ("Machine service unavailable", "Системная служба недоступна")
-        }
+        Some(RuntimeHealth::CoreUnavailable) => (
+            "Koba PC Manager service unavailable",
+            "Служба Koba PC Manager недоступна",
+        ),
         Some(RuntimeHealth::VersionMismatch) => {
             ("Incompatible components", "Несовместимые компоненты")
         }

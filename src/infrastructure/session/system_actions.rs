@@ -36,6 +36,19 @@ pub fn lock() -> Outcome {
 }
 
 #[allow(unsafe_code)]
+pub fn sleep() -> Outcome {
+    let Ok(_identity) = ShutdownIdentity::enter() else {
+        return Outcome::Denied;
+    };
+    // SAFETY: request ordinary sleep, respecting wake events and application state.
+    if unsafe { windows_sys::Win32::System::Power::SetSuspendState(false, false, false) } {
+        Outcome::Accepted
+    } else {
+        native_failure()
+    }
+}
+
+#[allow(unsafe_code)]
 pub fn shutdown() -> Outcome {
     let Ok(_identity) = ShutdownIdentity::enter() else {
         return Outcome::Denied;

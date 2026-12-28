@@ -139,12 +139,35 @@ impl Mode {
     }
 }
 
+fn activate_on_tap(tag: &mut nfc::host::Host, program: PathBuf) {
+    use std::time::{Duration, Instant};
+    let mut last: Option<Instant> = None;
+    tag.on_phone_tap(move || {
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        last = Some(Instant::now());
+        let manager = program.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = std::process::Command::new(manager)
+                .arg("--phone-tap")
+                .spawn()
+            {
+                eprintln!("Phone activation failed: {error}");
+            }
+        });
+    });
+}
+
 impl Services {
     fn new(
         mut hardware: Hardware,
         resident: Option<(Installed, crate::windows_events::Host)>,
     ) -> Self {
         let lifecycle = resident.map(|(installed, guard)| {
+            if let Some(tag) = &mut hardware.tag {
+                activate_on_tap(tag, installed.program.clone());
+            }
             hardware.installed = Some(installed);
             guard
         });

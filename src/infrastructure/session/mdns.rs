@@ -56,6 +56,30 @@ async fn link_service(
     publisher.run(gate).await
 }
 
+/// Dropping the invitation also withdraws the DNS-SD record.
+#[cfg(windows)]
+pub(super) fn phone(
+    device: &Device,
+    link: Link,
+    auth: &str,
+) -> io::Result<tokio::sync::oneshot::Sender<()>> {
+    let publisher = Publisher {
+        socket: socket(link)?,
+        announcement: Announcement::phone(device, link.ip, auth)?,
+        destination: SocketAddrV4::new(GROUP, PORT),
+        link,
+    };
+    let (guard, stop) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        tokio::select! {
+            _=stop=>{},
+            result=publisher.phone_loop()=>if let Err(error)=result{eprintln!("Phone discovery: {error}")},
+        }
+        let _ = publisher.advertise(false).await;
+    });
+    Ok(guard)
+}
+
 struct Publisher {
     socket: UdpSocket,
     announcement: Announcement,
@@ -64,6 +88,21 @@ struct Publisher {
 }
 
 impl Publisher {
+    #[cfg(windows)]
+    async fn phone_loop(&self) -> io::Result<()> {
+        let mut timer = announcement_timer();
+        let mut packet = [0; MAX_PACKET];
+        loop {
+            tokio::select! {
+                _=timer.tick()=>self.advertise(true).await?,
+                received=self.socket.recv_from(&mut packet)=>{
+                    let (size,source)=received?;
+                    self.answer(source,&packet[..size]).await?;
+                }
+            }
+        }
+    }
+
     async fn run(&self, mut gate: watch::Receiver<PairingState>) -> io::Result<()> {
         let mut advertise = announcement_timer();
         let mut packet = [0; MAX_PACKET];

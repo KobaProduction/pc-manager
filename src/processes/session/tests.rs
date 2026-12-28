@@ -354,6 +354,7 @@ fn battery_snapshot(revision: u64, percent: u8) -> DeviceSnapshot {
         energy_saver: Observation::NotImplemented,
         revision,
         telemetry: Observation::Ready(charging_battery(percent)),
+        firmware_warning: None,
         charge_limit: Observation::NotImplemented,
         performance: Observation::NotImplemented,
         microphone_muted: Observation::NotImplemented,

@@ -12,6 +12,9 @@ mod hotkeys;
 mod navigation;
 #[path = "presentation/notifications.rs"]
 mod notifications;
+#[cfg(windows)]
+#[path = "presentation/phone.rs"]
+mod phone;
 #[path = "presentation/settings.rs"]
 mod settings;
 #[path = "presentation/status.rs"]
@@ -59,6 +62,8 @@ pub struct Manager {
     applied_preferences: Option<PreferenceSnapshot>,
     nfc: Option<NfcPanel>,
     integrations: Option<Integrations>,
+    #[cfg(windows)]
+    phone: phone::Panel,
     controls: Option<crate::controls::Controls>,
     presets: crate::presets::Editor,
     reset_requested: bool,

@@ -15,13 +15,19 @@ for tool in cargo python3 dpkg-deb rpmbuild; do
     command -v "$tool" >/dev/null
 done
 
-cargo build --locked --release --workspace
+cargo build --locked --release --workspace --exclude pc-manager-android
 target=${CARGO_TARGET_DIR:-"$root/target"}
 python3 "$root/tools/git-version.py" --source "$root" > "$stage/identity.json"
 version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["identity"]["version"])' "$stage/identity.json")
 suffix=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["identity"]["packageSuffix"])' "$stage/identity.json")
 rpm_release=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["identity"]["packageSuffix"]; print("0."+p.rsplit("-",1)[-1] if p else "1")' "$stage/identity.json")
-artifact="PCManager-$version-$arch$suffix"
+prefix=PCManager
+if [ "${PC_MANAGER_CHANNEL:-stable}" = nightly ]; then
+    prefix=PCManager-nightly
+    rpm_release=0.nightly
+    deb_variant=~nightly
+fi
+artifact="$prefix-$version-$arch$suffix"
 payload="$stage/payload"
 runtime="$payload/usr/lib/pc-manager"
 install -d "$runtime" "$payload/usr/bin" "$payload/usr/share/doc/pc-manager"
@@ -49,7 +55,7 @@ build_deb() {
     install -d "$deb/DEBIAN"
     cat > "$deb/DEBIAN/control" <<EOF
 Package: pc-manager
-Version: $version${suffix:+~${suffix#-}}
+Version: $version${deb_variant:-}${suffix:+~${suffix#-}}
 Architecture: $deb_arch
 Maintainer: Koba Production
 Description: Koba PC Manager

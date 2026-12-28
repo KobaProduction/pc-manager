@@ -1,38 +1,44 @@
-# Build, branches and release policy
+# Independent Stable and Nightly releases
 
-## Branches
+The source repository contains the desktop, Android and Home Assistant products.
+`.github/workflows/ci.yml` runs `tools/release_plan.py` before selecting jobs.
 
-- `main`: development integration; build/test/package CI on pushes and pull requests.
-- `release`: explicit promotion of a reviewed, locally accepted revision. A push runs
-  the same Windows/Linux matrix and, only after all jobs pass, publishes a release.
-- `codex/*`: scoped agent branches. Local work and verification precede publication.
-- Existing `research` is independent and preserved; no automatic integration.
+| Product | Nightly on push to main | Stable tag on a reviewed main commit |
+| --- | --- | --- |
+| Desktop | `desktop-nightly-X.Y.Z`, Windows installer and Linux DEB/RPM | `vX.Y.Z` |
+| Android | `android-nightly-X.Y.Z`, signed universal APK | `android-vX.Y.Z` |
+| Home Assistant | `vX.Y.Zb0` in the HACS repository | `ha-vX.Y.Z` in source, `vX.Y.Z` in HACS |
 
-The tracked workflow is .github/workflows/ci.yml. Its presence does not establish
-a passing server pipeline or branch protection. Local builds/installations never
-authorize publication by themselves. Publish or promote only after explicit owner
-authorization and the required local checks; preserve remote branch restrictions.
-Integrate the reviewed change into `main` first. Wait for the push run of Desktop CI
-on `main` to pass on Windows and Linux. For an owner-requested publication, push
-that exact commit to `release` separately. The pre-push hook checks the remote
-`main` tip. Before creating the immutable tag, the release job checks that the
-tip still matches and the latest push run for that commit on `main` succeeded.
-If `main` advanced, promote the newer revision after its checks pass.
+Nightly releases are GitHub prereleases. Only stable desktop releases update the
+main repository's Latest pointer. Android and desktop builds use their own tags
+and checksums. The desktop updater filters by product and installed channel.
+Stable is the default for desktop installations made before the split.
 
-## Version and immutable builds
+A push to `main` compares the complete pushed range. Only changed products run
+their release jobs. PRs run all checks without publishing. `codex/*` branches
+run affected checks without publishing. Dispatch on main retries one named
+Nightly. Publishing requires the owner's authorization to push. A release
+branch is no longer used. Existing remote branches and tags remain untouched.
 
-Git is the sole version authority. `tools/git-version.py` supplies the Cargo
-runtime manifests and packaging identity locally and in CI. There is no editable version file, local
-build counter, timestamp identity or CI-run-number version override.
+## Version ownership
 
-The nearest first-parent version tag supplies the release series. Each subsequent
-first-parent commit advances patch once. Versions and new tags use only
-`MAJOR.MINOR.PATCH` and `vMAJOR.MINOR.PATCH`, without alpha/beta suffixes or a second
-counter. Historical alpha tags remain valid numeric baselines: one commit after
-v1.1.5-alpha.13 resolves to 1.1.6. Major/minor changes remain explicit owner decisions.
-Tagging the computed version does not change its version or SHA.
-Repeated builds never advance anything. Complete history and version tags are required;
-missing/shallow Git metadata fails explicitly instead of inventing a version.
+`tools/component_versions.py` is shared by planning and packaging. Each product
+starts at the last common Git version before the split. First-parent commits
+that touch its inputs advance its patch number once. A merge counts once.
+A matching Stable tag promotes the existing number. An explicitly approved
+higher major/minor series starts at patch zero. There are no editable counters.
+
+- Android owns `src/processes/android`, `packaging/android` and its build script.
+- Home Assistant owns `custom_components/pc_manager`, `hacs.json` and its packager.
+- Desktop owns other executable sources, desktop assets and platform packaging.
+- The phone protocol and shared Rust packaging affect desktop and Android.
+  Dependency graph changes are counted for consumers. Documentation, workflow
+  edits and standalone examples do not increase product versions.
+
+Use `python tools/release_plan.py --before <previous-main-sha>` to inspect a
+committed range. Use `python tools/git-version.py --source . --component android
+--channel nightly` to see the local identity. Full history and tags are required.
+Local edits only change the build fingerprint. Release jobs reject dirty artifacts.
 
 Payload identity is the commit SHA, plus a content hash for uncommitted tracked or
 untracked files. Staging does not change identity; changing bytes does. Ignored build
@@ -66,3 +72,32 @@ or move an existing tag. No commit/publication is authorized merely by a local b
 Unsigned development artifacts must be described as such. Linux headless checks do not
 replace desktop/hardware acceptance; native battery and hotkey support require separate
 target-device evidence. Never label a local-only verification as a successful CI release.
+
+## Android signing
+
+Use the [signing guide](android-remote.ru.md) to create or connect a keystore.
+Create two GitHub Actions environments with selected deployment branches and tags.
+Allow only the branch `main` in `nightly` and only tags `android-v*` in `stable`.
+Only the signing job uses these environments, after tests on a separate runner.
+Use the prefix `PC_MANAGER_ANDROID_NIGHTLY_` in `nightly` and
+`PC_MANAGER_ANDROID_STABLE_` in `stable`. Put the Base64 encoded keystore in the
+`SIGNING_KEY` secret, its password in `STORE_PASSWORD`, and the optional separate
+private key password in `KEY_PASSWORD`. Set the public `CERT_SHA256` and optional
+`KEY_ALIAS` environment variables with the same prefix. Default aliases are
+`pc-manager-nightly` and `pc-manager-stable`. Missing or mismatched signing
+inputs fail that product's publication. Disposable test keys never ship.
+
+## HACS distribution
+
+HACS uses the [latest release tag of the repository](https://www.hacs.xyz/docs/publish/start/)
+for the remote version. Use a dedicated distribution repository to keep other
+products out of its feed. Initialize it with a main branch and set the source
+repository variable `PC_MANAGER_HACS_REPOSITORY` to its owner/name. Configure
+`PC_MANAGER_HACS_TOKEN` as a secret with contents write access restricted to that
+distribution repository. Its main branch is generated from this workspace.
+Do not place unrelated content in its integration directory.
+
+The HA build stamps a copy of the manifest, makes `pc_manager.zip` and prepares
+the distribution tree. CI publishes these after tests. The source manifest
+stays unchanged. Missing destination settings stop publication. HACS users
+must select the distribution repository once after migration.

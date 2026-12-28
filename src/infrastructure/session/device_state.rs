@@ -32,6 +32,7 @@ fn initial_snapshot() -> DeviceSnapshot {
         revision: 0,
         profile: None,
         telemetry: Observation::Unavailable,
+        firmware_warning: None,
         charge_limit: Observation::Unavailable,
         performance: Observation::Unavailable,
         microphone_muted: Observation::Unavailable,
@@ -240,7 +241,7 @@ impl Sampler {
         };
         let observed = timeout(
             FIRMWARE_REFRESH_DEADLINE,
-            source.client.firmware(&source.identity),
+            source.client.session_firmware(&source.identity),
         )
         .await;
         publish_firmware(
@@ -276,10 +277,19 @@ fn publish_firmware(
     publisher: &watch::Sender<DeviceSnapshot>,
     sample: io::Result<FirmwareObservations>,
 ) -> bool {
+    use domain::firmware::FirmwareIssue;
     let reading = match sample {
         Ok(value) => FirmwareRead::Observed(value),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => FirmwareRead::Busy,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => FirmwareRead::Denied,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            FirmwareRead::Error(FirmwareIssue::ServiceDenied)
+        }
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            FirmwareRead::Error(FirmwareIssue::ServiceTimedOut)
+        }
+        Err(error) if error.kind() == io::ErrorKind::Other => {
+            FirmwareRead::Error(FirmwareIssue::ReadFailed)
+        }
         Err(_) => FirmwareRead::Unavailable,
     };
     let success = reading.successful();
@@ -305,6 +315,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn firmware_write_denial_is_published_before_any_command_and_clears_on_recovery() {
+        let (publisher, subscriber) = watch::channel(ready_snapshot());
+        let mut sample = updated_firmware();
+        sample.firmware_warning = Some(domain::firmware::FirmwareIssue::WriteDenied);
+        assert!(!publish_firmware(&publisher, Ok(sample)));
+        assert!(subscriber.borrow().firmware_write_blocked());
+        assert_eq!(subscriber.borrow().charge_limit, sample.charge_limit);
+        assert_eq!(
+            subscriber.borrow().firmware_issue(),
+            sample.firmware_warning
+        );
+        let revision = subscriber.borrow().revision;
+        assert!(publish_firmware(&publisher, Ok(updated_firmware())));
+        assert_eq!(subscriber.borrow().revision, revision + 1);
+        assert_eq!(subscriber.borrow().firmware_issue(), None);
+    }
+
+    #[test]
     fn busy_firmware_read_keeps_controls_until_readback() {
         let (publisher, mut subscriber) = watch::channel(ready_snapshot());
         assert!(!publish_firmware(
@@ -318,11 +346,49 @@ mod tests {
         check_unavailable(&publisher, &subscriber);
     }
 
+    #[test]
+    fn wmi_outage_invalidates_stale_controls_once_and_recovers() {
+        use domain::firmware::FirmwareIssue;
+        let (publisher, subscriber) = watch::channel(ready_snapshot());
+        let issue = FirmwareIssue::WmiUnavailable;
+        let failed = FirmwareObservations {
+            charge_limit: Observation::FirmwareError(issue),
+            performance: Observation::FirmwareError(issue),
+            ..updated_firmware()
+        };
+        assert!(!publish_firmware(&publisher, Ok(failed)));
+        assert!(!publish_firmware(&publisher, Ok(failed)));
+        assert_eq!(subscriber.borrow().revision, 2);
+        assert_eq!(subscriber.borrow().charge_limit, failed.charge_limit);
+        assert_eq!(subscriber.borrow().performance, failed.performance);
+        assert!(publish_firmware(&publisher, Ok(updated_firmware())));
+        check_refreshed(&subscriber.borrow());
+        assert_eq!(subscriber.borrow().firmware_issue(), None);
+    }
+
+    #[test]
+    fn machine_errors_do_not_blame_wmi() {
+        use domain::firmware::FirmwareIssue;
+        let (publisher, state) = watch::channel(ready_snapshot());
+        for (error, issue) in [
+            (io::ErrorKind::TimedOut, FirmwareIssue::ServiceTimedOut),
+            (
+                io::ErrorKind::PermissionDenied,
+                FirmwareIssue::ServiceDenied,
+            ),
+            (io::ErrorKind::Other, FirmwareIssue::ReadFailed),
+        ] {
+            assert!(!publish_firmware(&publisher, Err(error.into())));
+            assert_eq!(state.borrow().firmware_issue(), Some(issue));
+        }
+    }
+
     fn ready_snapshot() -> DeviceSnapshot {
         DeviceSnapshot {
             revision: 1,
             profile: None,
             telemetry: Observation::Unsupported,
+            firmware_warning: None,
             charge_limit: Observation::Ready(ChargeLimit::Full),
             performance: Observation::Ready(PerformanceProfile::Balanced),
             microphone_muted: Observation::Unsupported,
@@ -336,6 +402,7 @@ mod tests {
 
     fn updated_firmware() -> FirmwareObservations {
         FirmwareObservations {
+            firmware_warning: None,
             charge_limit: Observation::Ready(ChargeLimit::Protection80),
             performance: Observation::Ready(PerformanceProfile::Quiet),
             microphone_desired_muted: Observation::Unsupported,

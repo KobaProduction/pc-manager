@@ -1,0 +1,213 @@
+use super::{MAX_TEXT, invalid};
+use std::io;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Move(i16, i16),
+    Scroll(i16),
+    Click,
+    SecondaryClick,
+    MiddleClick,
+    PreviousTrack,
+    PlayPause,
+    NextTrack,
+    ReadVolume,
+    SetVolume(u8),
+    SetMuted(bool),
+    PreviousSlide,
+    NextSlide,
+    StartSlides,
+    EndSlides,
+    Sleep,
+    Shutdown,
+
+    Text(String),
+    Enter,
+    Backspace,
+    Stream(bool),
+    Tap(u16, u16),
+    Ping,
+    Disconnect,
+}
+impl Command {
+    #[must_use]
+    pub fn allowed(&self, screen: bool) -> bool {
+        match self {
+            Self::SetVolume(n) => *n <= 100,
+            Self::Text(text) => {
+                !text.is_empty() && text.len() <= MAX_TEXT && !text.chars().any(char::is_control)
+            }
+            Self::Move(x, y) => x.unsigned_abs() <= 4096 && y.unsigned_abs() <= 4096,
+            Self::Scroll(n) => (1..=12).contains(&n.unsigned_abs()),
+            Self::Stream(true) | Self::Tap(..) => screen,
+            _ => true,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Sent,
+    Denied,
+    Pong,
+    Volume(u8, bool),
+    NoAudio,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    Input(Command),
+    Status(Reply),
+}
+
+// One complete binary SCTP message. All 16-bit integers are big endian.
+impl Message {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Input(Command::Move(x, y)) => pair(1, x.to_be_bytes(), y.to_be_bytes()),
+            Self::Input(Command::Scroll(n)) => [&[2][..], &n.to_be_bytes()].concat(),
+            Self::Input(Command::Tap(x, y)) => pair(3, x.to_be_bytes(), y.to_be_bytes()),
+            Self::Input(Command::Text(s)) => [&[4][..], s.as_bytes()].concat(),
+            Self::Input(Command::Stream(on)) => vec![5, u8::from(*on)],
+            Self::Input(Command::SetVolume(n)) => vec![17, *n],
+            Self::Input(Command::SetMuted(on)) => vec![18, u8::from(*on)],
+            Self::Input(command) => vec![button(command)],
+            Self::Status(reply) => status(reply),
+        }
+    }
+
+    pub(super) fn decode(bytes: &[u8]) -> io::Result<Self> {
+        match *bytes {
+            [17, n @ 0..=100] => Ok(Self::Input(Command::SetVolume(n))),
+            [18, on @ 0..=1] => Ok(Self::Input(Command::SetMuted(on == 1))),
+            [131, n @ 0..=100, on @ 0..=1] => Ok(Self::Status(Reply::Volume(n, on == 1))),
+            [132] => Ok(Self::Status(Reply::NoAudio)),
+            _ => Self::input(bytes),
+        }
+    }
+    fn input(bytes: &[u8]) -> io::Result<Self> {
+        let cmd = match *bytes {
+            [1, a, b, c, d] => {
+                Command::Move(i16::from_be_bytes([a, b]), i16::from_be_bytes([c, d]))
+            }
+            [2, a, b] => Command::Scroll(i16::from_be_bytes([a, b])),
+            [3, a, b, c, d] => Command::Tap(u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])),
+            [4, ref data @ ..] if data.len() <= MAX_TEXT => {
+                Command::Text(std::str::from_utf8(data).map_err(invalid)?.to_owned())
+            }
+            [5, on @ 0..=1] => Command::Stream(on == 1),
+            [op] => return single(op),
+            _ => return Err(invalid("input")),
+        };
+        Ok(Self::Input(cmd))
+    }
+}
+fn status(reply: &Reply) -> Vec<u8> {
+    match reply {
+        Reply::Sent => vec![128],
+        Reply::Denied => vec![129],
+        Reply::Pong => vec![130],
+        Reply::Volume(n, on) => vec![131, *n, u8::from(*on)],
+        Reply::NoAudio => vec![132],
+    }
+}
+fn pair(op: u8, a: [u8; 2], b: [u8; 2]) -> Vec<u8> {
+    vec![op, a[0], a[1], b[0], b[1]]
+}
+const BUTTONS: &[(u8, Command)] = &[
+    (6, Command::Click),
+    (7, Command::SecondaryClick),
+    (8, Command::Enter),
+    (9, Command::Backspace),
+    (10, Command::Ping),
+    (11, Command::Disconnect),
+    (12, Command::MiddleClick),
+    (13, Command::PreviousTrack),
+    (14, Command::PlayPause),
+    (15, Command::NextTrack),
+    (16, Command::ReadVolume),
+    (19, Command::PreviousSlide),
+    (20, Command::NextSlide),
+    (21, Command::StartSlides),
+    (22, Command::EndSlides),
+    (23, Command::Sleep),
+    (24, Command::Shutdown),
+];
+fn button(cmd: &Command) -> u8 {
+    BUTTONS
+        .iter()
+        .find(|(_, key)| key == cmd)
+        .expect("payload handled separately")
+        .0
+}
+fn single(op: u8) -> io::Result<Message> {
+    let reply = match op {
+        128 => Reply::Sent,
+        129 => Reply::Denied,
+        130 => Reply::Pong,
+        _ => {
+            return BUTTONS
+                .iter()
+                .find(|(code, _)| *code == op)
+                .map(|(_, key)| Message::Input(key.clone()))
+                .ok_or_else(|| invalid("opcode"));
+        }
+    };
+    Ok(Message::Status(reply))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn control_opcodes_roundtrip() {
+        for (code, cmd) in BUTTONS {
+            let input = Message::Input(cmd.clone());
+            assert_eq!(input.encode(), [*code]);
+            assert_eq!(Message::decode(&[*code]).unwrap(), input);
+        }
+        assert_eq!(button(&Command::MiddleClick), 12);
+        assert_eq!(button(&Command::Sleep), 23);
+        assert_eq!(button(&Command::Shutdown), 24);
+    }
+    #[test]
+    fn fixed_vectors() {
+        for (cmd, bytes) in [
+            (Command::Move(-1, 37), vec![1, 255, 255, 0, 37]),
+            (Command::Stream(true), vec![5, 1]),
+            (Command::Text("Я".into()), vec![4, 208, 175]),
+            (Command::Tap(256, 4095), vec![3, 1, 0, 15, 255]),
+        ] {
+            let input = Message::Input(cmd);
+            assert_eq!(input.encode(), bytes);
+            assert_eq!(Message::decode(&bytes).unwrap(), input);
+        }
+    }
+    #[test]
+    fn volume_bounds_and_mute_are_independent() {
+        for n in [0, 57, 100] {
+            let reply = Message::Status(Reply::Volume(n, true));
+            assert_eq!(Message::decode(&[131, n, 1]).unwrap(), reply);
+            assert_eq!(reply.encode(), [131, n, 1]);
+            assert_eq!(
+                Message::decode(&[17, n]).unwrap(),
+                Message::Input(Command::SetVolume(n))
+            );
+        }
+        for bytes in [&[17, 101][..], &[18, 2], &[131, 101, 0], &[131, 50, 2]] {
+            assert!(Message::decode(bytes).is_err());
+        }
+    }
+    #[test]
+    fn invalid_messages() {
+        for bytes in [
+            &[][..],
+            &[5, 2],
+            &[4, 255],
+            &[1, 0, 0],
+            &[7, 0],
+            &[25],
+            &[23, 0],
+        ] {
+            assert!(Message::decode(bytes).is_err());
+        }
+    }
+}

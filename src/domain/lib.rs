@@ -52,6 +52,7 @@ pub enum Observation<T> {
     Failed,
     Unconfirmed,
     OutcomeUnknown,
+    FirmwareError(firmware::FirmwareIssue),
     Ready(T),
 }
 
@@ -115,6 +116,7 @@ pub struct DeviceSnapshot {
     pub revision: u64,
     pub profile: Option<std::sync::Arc<device_profile::DeviceProfile>>,
     pub telemetry: Observation<BatteryTelemetry>,
+    pub firmware_warning: Option<firmware::FirmwareIssue>,
     pub charge_limit: Observation<ChargeLimit>,
     pub performance: Observation<PerformanceProfile>,
     pub microphone_muted: Observation<bool>,

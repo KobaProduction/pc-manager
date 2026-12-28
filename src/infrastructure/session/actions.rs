@@ -116,16 +116,16 @@ impl Actor {
     }
 
     async fn dispatch(&self, job: ControlJob) {
-        let preset = matches!(job.command, Control::Preset { .. });
-        let result = if !allowed(job.authorized.as_deref()) {
-            Outcome::Denied
-        } else if job.command == Control::PreviewOsd {
+        if !allowed(job.authorized.as_deref()) {
+            let _ = job.complete.send(Outcome::Denied);
+            return;
+        }
+        if job.command == Control::PreviewOsd {
             let _ = job.complete.send(self.controller.preview());
             return;
-        } else {
-            self.controller.execute(&job).await
-        };
-        if preset || needs_readback(result) {
+        }
+        let result = self.controller.execute(&job).await;
+        if needs_readback(&job.command, result) {
             let _ = self.invalidate.try_send(());
             let _ = self.metadata.try_send(());
         }
@@ -133,11 +133,16 @@ impl Actor {
     }
 }
 
-fn needs_readback(result: Outcome) -> bool {
-    matches!(
-        result,
-        Outcome::Confirmed | Outcome::Accepted | Outcome::Unconfirmed | Outcome::Unknown
-    )
+fn needs_readback(command: &Control, result: Outcome) -> bool {
+    // Surface a lost firmware connection immediately, even when the write never started.
+    match command {
+        Control::Preset { .. } => true,
+        Control::Firmware(_) => result != Outcome::Busy,
+        _ => matches!(
+            result,
+            Outcome::Confirmed | Outcome::Accepted | Outcome::Unconfirmed | Outcome::Unknown
+        ),
+    }
 }
 
 struct Controller {
@@ -343,6 +348,21 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn firmware_access_failure_requests_a_fresh_snapshot_without_retrying_busy_commands() {
+        let command = Control::Firmware(FirmwareCommand::ChargeLimit(domain::ChargeLimit::Full));
+        for failure in [
+            Outcome::Unavailable,
+            Outcome::Denied,
+            Outcome::TimedOut,
+            Outcome::Failed,
+        ] {
+            assert!(needs_readback(&command, failure));
+            assert!(!needs_readback(&Control::Lock, failure));
+        }
+        assert!(!needs_readback(&command, Outcome::Busy));
+    }
 
     #[tokio::test]
     async fn native_worker_checks_current_grant_at_dispatch() {

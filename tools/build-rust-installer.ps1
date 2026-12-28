@@ -27,7 +27,7 @@ try {
     $identityOutput = & python (Join-Path $PSScriptRoot 'git-version.py') --source $root
     if ($LASTEXITCODE -ne 0) { throw 'Git version resolution failed.' }
     $identity = ($identityOutput | ConvertFrom-Json).identity
-    & cargo $toolchain build --locked --workspace --release --target $Target --target-dir $targetDir
+    & cargo $toolchain build --locked --workspace --exclude pc-manager-android --release --target $Target --target-dir $targetDir
     if ($LASTEXITCODE -ne 0) { throw 'Rust release build failed.' }
     $hostTarget = (& rustc $toolchain -vV | Select-String '^host: ').Line.Substring(6)
     if ($hostTarget -ne $Target) {
@@ -54,7 +54,8 @@ try {
     foreach ($entry in $fileMap.GetEnumerator()) {
         Copy-Item -LiteralPath $entry.Value -Destination (Join-Path $stageBin $entry.Key) -Force
     }
-    $name = "PCManager-$($identity.version)-$architecture$($identity.packageSuffix)"
+    $prefix = if ($identity.channel -eq 'nightly') { 'PCManager-nightly' } else { 'PCManager' }
+    $name = "$prefix-$($identity.version)-$architecture$($identity.packageSuffix)"
     $metadata = $identity | Select-Object *
     $metadata | Add-Member -NotePropertyMembers @{packageName = $name; installerName = $name; runtime = 'rust'}
     $metadata | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $stageBin 'build-identity.json') -Encoding utf8NoBOM

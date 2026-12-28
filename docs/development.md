@@ -79,3 +79,8 @@ For an authorized local Windows update, use
 the installed payload and verifies the compatible session and service. Package
 acceptance compares two payload identities and covers clean install, upgrade,
 launch and removal with retained data.
+
+For Android packaging use `./tools/build-android.ps1 -Channel Nightly` or
+`-Channel Stable` on Windows after configuring the chosen signing profile.
+`./tests/android_signing.ps1` checks both channels with disposable keys.
+See the [Android setup and signing guide](android-remote.ru.md).

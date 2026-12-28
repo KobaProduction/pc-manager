@@ -5,6 +5,7 @@ pub struct Link {
     pub ip: Ipv4Addr,
     pub prefix_length: u8,
     pub mac: Option<[u8; 6]>,
+    pub has_gateway: bool,
 }
 
 impl Link {
@@ -22,6 +23,7 @@ impl Link {
             ip,
             prefix_length,
             mac,
+            has_gateway: false,
         })
     }
 

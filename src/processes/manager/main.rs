@@ -21,6 +21,8 @@ mod dashboard_windows;
 #[path = "../../interface_adapters/manager/device_page.rs"]
 mod device_page;
 mod diagnostics;
+#[path = "../../interface_adapters/firmware_status.rs"]
+mod firmware_status;
 #[path = "../../interface_adapters/manager/icons.rs"]
 mod icons;
 #[cfg(windows)]
@@ -85,6 +87,8 @@ fn main() -> AppResult {
 }
 fn single_option(mode: &str) -> AppResult {
     match mode {
+        #[cfg(windows)]
+        "--phone-tap" => launch_installed(InstalledPage::PhoneTap),
         "--overview" => launch_installed(InstalledPage::Overview),
         "--updates" => launch_installed(InstalledPage::Updates),
         #[cfg(any(windows, target_os = "linux"))]
@@ -127,6 +131,8 @@ fn launch_installed(_: InstalledPage) -> Result<(), Box<dyn std::error::Error>> 
 enum InstalledPage {
     Current,
     Overview,
+    #[cfg(windows)]
+    PhoneTap,
     Updates,
 }
 
@@ -136,6 +142,8 @@ impl InstalledPage {
         use interprocess_communication::activation::Target;
         match self {
             InstalledPage::Current => Target::Current,
+            #[cfg(windows)]
+            InstalledPage::PhoneTap => Target::PhoneTap,
             InstalledPage::Overview => Target::Overview,
             InstalledPage::Updates => Target::Updates,
         }

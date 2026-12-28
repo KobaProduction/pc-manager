@@ -9,6 +9,8 @@ pub(crate) enum Page {
     Overview,
     Device,
     Hotkeys,
+    #[cfg(windows)]
+    Phone,
     HomeAssistant,
     Mcp,
     Settings,
@@ -21,6 +23,8 @@ impl Page {
             Page::Overview => locale.text("Overview", "Обзор"),
             Page::Device => locale.text("Device", "Устройство"),
             Page::Hotkeys => locale.text("Hotkeys", "Хоткеи"),
+            #[cfg(windows)]
+            Page::Phone => locale.text("Phone", "Телефон"),
             Page::Mcp => "MCP",
             Page::HomeAssistant => "Home Assistant",
             Page::Settings => locale.text("Settings", "Настройки"),
@@ -47,6 +51,10 @@ impl Page {
 
 impl Manager {
     pub(super) fn select_subscriptions(&mut self, ui: &Ui) {
+        #[cfg(windows)]
+        if self.page != Page::Phone {
+            self.phone.leave();
+        }
         let minimized = ui.input(|input| input.viewport().minimized) == Some(true);
         if let Some(observer) = &self.observer {
             observer.battery_view(self.page.battery_view(minimized));
@@ -56,10 +64,12 @@ impl Manager {
         }
     }
 
-    const PAGES: [Page; 7] = [
+    const PAGES: &[Page] = &[
         Page::Overview,
         Page::Device,
         Page::Hotkeys,
+        #[cfg(windows)]
+        Page::Phone,
         Page::Mcp,
         Page::HomeAssistant,
         Page::Settings,
@@ -67,8 +77,11 @@ impl Manager {
     ];
     fn pages(&self, shortcuts: bool) -> Vec<(Page, &'static str)> {
         Self::PAGES
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|page| match page {
+                #[cfg(windows)]
+                Page::Phone => self.integrations.is_some(),
                 Page::Settings => self.preference_config.is_some(),
                 Page::Hotkeys => shortcuts,
                 Page::HomeAssistant | Page::Mcp => self.integrations.is_some(),

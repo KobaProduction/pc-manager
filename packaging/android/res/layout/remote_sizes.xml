@@ -1,0 +1,38 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/Stack" android:id="@+id/pad_section">
+    <TextView style="@style/Label.Heading" android:text="@string/remote_touchpad" android:accessibilityHeading="true"/>
+    <LinearLayout style="@style/Stack" android:padding="14dp" android:layout_marginTop="12dp" android:background="@drawable/panel">
+        <LinearLayout style="@style/Stack" android:layout_height="178dp" android:layout_marginBottom="16dp"
+            android:importantForAccessibility="noHideDescendants">
+            <LinearLayout style="@style/Row" android:layout_height="0dp" android:layout_weight="1">
+                <TextView style="@style/Label.Note" android:layout_height="match_parent" android:layout_width="0dp"
+                    android:layout_weight="1" android:text="@string/pad_preview" android:gravity="center" android:background="@drawable/input" />
+                <ImageView android:id="@+id/preview_scroll" android:layout_width="52dp" android:layout_height="match_parent"
+                    android:background="@drawable/preview_rail" android:scaleType="center" android:layout_marginStart="8dp" android:src="@drawable/ic_scroll"/>
+            </LinearLayout>
+            <LinearLayout style="@style/Row" android:id="@+id/preview_buttons" android:layout_height="56dp" android:layout_marginTop="10dp">
+                <TextView style="@style/PreviewKey" android:text="@string/remote_left" />
+                <ImageView android:layout_width="48dp" android:layout_height="match_parent" android:scaleType="center"
+                    android:layout_marginHorizontal="8dp" android:background="@drawable/preview_button" android:src="@drawable/ic_wheel"/>
+                <TextView style="@style/PreviewKey" android:text="@string/remote_right" />
+            </LinearLayout>
+        </LinearLayout>
+    <LinearLayout style="@style/Row">
+        <TextView style="@style/Label" android:layout_width="0dp" android:layout_weight="1" android:text="@string/button_height" android:labelFor="@+id/height" />
+        <TextView style="@style/Label.Note" android:id="@+id/height_value" android:layout_width="wrap_content" />
+    </LinearLayout>
+    <SeekBar android:id="@id/height" android:layout_width="match_parent" android:layout_height="48dp"
+        android:min="48" android:max="88" android:progressTint="#72E5C6" android:thumbTint="#72E5C6" />
+    <LinearLayout style="@style/Row">
+        <TextView style="@style/Label" android:layout_width="0dp" android:layout_weight="1" android:text="@string/wheel_width" android:labelFor="@+id/width" />
+        <TextView style="@style/Label.Note" android:id="@+id/width_value" android:layout_width="wrap_content" />
+    </LinearLayout>
+    <SeekBar android:id="@id/width" android:layout_width="match_parent" android:layout_height="48dp"
+        android:min="48" android:max="88" android:progressTint="#72E5C6" android:thumbTint="#72E5C6" />
+        <LinearLayout style="@style/Row">
+            <Button style="@style/Action.Mode" android:id="@+id/defaults" android:text="@string/default_sizes"/>
+            <Button style="@style/Action" android:id="@+id/apply" android:layout_width="0dp" android:layout_weight="1"
+                android:text="@string/apply_sizes"/>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

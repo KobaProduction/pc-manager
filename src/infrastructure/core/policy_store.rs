@@ -77,6 +77,11 @@ impl PolicyStore for PolicyFiles {
 }
 
 impl PolicyFiles {
+    pub(crate) fn has_charge_history(&self) -> io::Result<bool> {
+        Ok(is_regular(&self.root.join("charge-events.jsonl"))?
+            || is_regular(&self.root.join("charge-events.previous.jsonl"))?)
+    }
+
     fn append_event(&self, event: ChargeEvent) -> io::Result<()> {
         let path = self.root.join("charge-events.jsonl");
         if is_regular(&path)? && fs::metadata(&path)?.len() > 524_288 {

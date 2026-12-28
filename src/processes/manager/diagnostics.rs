@@ -94,6 +94,9 @@ fn capture_page(view: &[String]) -> io::Result<(Page, Option<PreviewDialog>)> {
         [name] => name.as_str(),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     };
+    named_page(name)
+}
+fn named_page(name: &str) -> io::Result<(Page, Option<PreviewDialog>)> {
     Ok(match name {
         "overview" => (Page::Overview, None),
         "device" => (Page::Device, None),
@@ -101,6 +104,8 @@ fn capture_page(view: &[String]) -> io::Result<(Page, Option<PreviewDialog>)> {
         "home-assistant" => (Page::HomeAssistant, None),
         "mcp" => (Page::Mcp, None),
         "settings" => (Page::Settings, None),
+        #[cfg(windows)]
+        "phone" => (Page::Phone, None),
         "about" => (Page::About, None),
         _ => return dialog_page(name),
     })

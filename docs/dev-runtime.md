@@ -17,7 +17,7 @@ The development session prints the endpoints. Pass them explicitly to clients.
 The layout capture sets the window size in logical pixels and uses the selected
 screen's native scale. It can compare the sidebar and narrow navigation using the
 same preferences and device state.
-The optional view selects a page (`overview`, `device`, `home-assistant`, `mcp`,
+The optional view selects a page (`overview`, `device`, `phone` (Windows), `home-assistant`, `mcp`,
 `settings`, `about`) or a dialog (`nfc-records`, `nfc-edit`, `presets`, `pairing`,
 `ha-addresses`, `mcp-addresses`, `mcp-permissions`). Capturing Home Assistant
 leaves pairing discovery inactive.

@@ -1,9 +1,10 @@
 use crate::policy_store::PolicyFiles;
-use application::core::{BatteryPort, FirmwarePort, MaintainChargePolicy};
 #[cfg(test)]
-use application::core::{FirmwareConnection, PolicyStore};
+use application::core::FirmwareConnection;
+use application::core::{BatteryPort, FirmwarePort, MaintainChargePolicy, PolicyStore};
 #[cfg(test)]
-use domain::{BatteryTelemetry, ChargeLimit, Observation};
+use domain::BatteryTelemetry;
+use domain::{ChargeLimit, Observation, firmware::FirmwareIssue};
 use domain::{
     controls::{FirmwareCommand, Outcome},
     firmware::FirmwareObservations,
@@ -34,7 +35,12 @@ impl<F: FirmwarePort, B: BatteryPort> Authority<F, B> {
     }
 
     pub fn read(&self) -> io::Result<FirmwareObservations> {
-        self.firmware.read()
+        let mut sample = self.firmware.read()?;
+        if let Observation::Ready(limit) = sample.charge_limit {
+            sample.firmware_warning = policy_warning(&self.files, limit)
+                .unwrap_or(Some(FirmwareIssue::ChargePolicyUnreadable));
+        }
+        Ok(sample)
     }
 
     pub fn apply(&self, command: FirmwareCommand) -> Outcome {
@@ -45,6 +51,17 @@ impl<F: FirmwarePort, B: BatteryPort> Authority<F, B> {
         MaintainChargePolicy::new(&self.firmware, &self.files)
             .maintain(&mut self.battery, reconcile);
     }
+}
+
+fn policy_warning(files: &PolicyFiles, observed: ChargeLimit) -> io::Result<Option<FirmwareIssue>> {
+    if files.unsettled()? {
+        return Ok(Some(FirmwareIssue::WritePending));
+    }
+    Ok(match files.load()? {
+        Some(limit) if limit != observed => Some(FirmwareIssue::ChargePolicyMismatch),
+        None if files.has_charge_history()? => Some(FirmwareIssue::ChargePolicyMissing),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -61,6 +78,7 @@ mod tests {
         files: PathBuf,
         writes: Rc<RefCell<Vec<FirmwareCommand>>>,
         result: Outcome,
+        connection_error: Option<Outcome>,
     }
 
     impl FirmwarePort for FirmwareFixture {
@@ -71,7 +89,7 @@ mod tests {
         }
 
         fn connect(&self) -> Result<Self, Outcome> {
-            Ok(self.clone())
+            self.connection_error.map_or_else(|| Ok(self.clone()), Err)
         }
     }
 
@@ -105,6 +123,7 @@ mod tests {
                 files: root.to_owned(),
                 writes: Rc::default(),
                 result,
+                connection_error: None,
             }
         }
 
@@ -122,6 +141,62 @@ mod tests {
             );
             assert_eq!(store.load().unwrap(), Some(ChargeLimit::Protection80));
         }
+    }
+
+    #[test]
+    fn charge_warning_distinguishes_initial_setup_from_policy_drift() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let files = PolicyFiles {
+            root: directory.path().into(),
+        };
+        let observed = ChargeLimit::Full;
+        assert_eq!(policy_warning(&files, observed)?, None);
+        files.save(ChargeLimit::Protection80)?;
+        assert_eq!(
+            policy_warning(&files, observed)?,
+            Some(FirmwareIssue::ChargePolicyMismatch)
+        );
+        assert_eq!(policy_warning(&files, ChargeLimit::Protection80)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn charge_warning_for_missing_policy_never_clears_an_unsettled_write() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let files = PolicyFiles {
+            root: directory.path().into(),
+        };
+        let observed = ChargeLimit::Full;
+        fs::write(directory.path().join("charge-events.jsonl"), "{}")?;
+        assert_eq!(
+            policy_warning(&files, observed)?,
+            Some(FirmwareIssue::ChargePolicyMissing)
+        );
+        assert_eq!(files.load()?, None);
+        files.begin(&[LIMITED])?;
+        assert_eq!(
+            policy_warning(&files, observed)?,
+            Some(FirmwareIssue::WritePending)
+        );
+        assert!(files.unsettled()?);
+        Ok(())
+    }
+
+    #[test]
+    fn inaccessible_firmware_never_changes_policy_or_starts_a_write() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut firmware = FirmwareFixture::new(directory.path(), Outcome::Confirmed);
+        for failure in [Outcome::Denied, Outcome::Unavailable] {
+            firmware.connection_error = Some(failure);
+            let mut authority = firmware.authority()?;
+            authority.files.save(ChargeLimit::Protection80)?;
+            assert_eq!(authority.apply(FULL), failure);
+            authority.maintain(false);
+            assert!(firmware.writes.borrow().is_empty());
+            assert!(!authority.files.unsettled()?);
+            assert_eq!(authority.files.load()?, Some(ChargeLimit::Protection80));
+        }
+        Ok(())
     }
 
     #[test]

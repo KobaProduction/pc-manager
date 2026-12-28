@@ -7,6 +7,7 @@ fn observed_device() -> DeviceSnapshot {
         revision: 1,
         profile: None,
         telemetry: Observation::Unavailable,
+        firmware_warning: None,
         charge_limit: Observation::Unavailable,
         performance: Observation::Ready(PerformanceProfile::Quiet),
         microphone_muted: Observation::Unavailable,
@@ -112,4 +113,23 @@ async fn first_catalog_waits_for_windows_power_settings_after_firmware() {
     assert!(first.catalog.performance && first.catalog.energy_saver);
     assert_eq!(first.catalog.power_schemes.len(), 1);
     catalog.abort();
+}
+
+#[test]
+fn wmi_failure_blocks_a_mixed_preset_without_disabling_volume() {
+    let mut device = observed_device();
+    let mut laptop = with_media();
+    laptop.saver_control = true;
+    device.performance = Observation::Ready(PerformanceProfile::Balanced);
+    let available = laptop.context(&device).catalog;
+    let preset = available.starter();
+    let button = &preset.buttons[0];
+    assert!(available.plan(button).is_some());
+    let issue = domain::firmware::FirmwareIssue::WmiUnavailable;
+    device.performance = Observation::FirmwareError(issue);
+    assert!(laptop.context(&device).catalog.plan(button).is_none());
+    let frame = state("test", &laptop, &device, Permissions::DEFAULT_CONNECTION);
+    assert_eq!(frame["capabilities"]["volume"], true);
+    device.performance = Observation::Ready(PerformanceProfile::Quiet);
+    assert!(laptop.context(&device).catalog.plan(button).is_some());
 }

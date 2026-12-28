@@ -1,9 +1,10 @@
-//! DNS-SD encoding and question matching for the Home Assistant service.
+//! DNS-SD encoding and question matching for Home Assistant and phone pairing.
 use crate::device_identity::Device;
 use std::{io, net::Ipv4Addr};
 const SERVICE: &str = "_pc-manager._tcp.local";
 
 pub(super) struct Announcement {
+    service: &'static str,
     instance: String,
     host: String,
     text: Vec<u8>,
@@ -18,6 +19,7 @@ impl Announcement {
         txt(&mut text, &format!("id={}", device.id));
         txt(&mut text, &format!("name={}", device.name));
         Ok(Self {
+            service: SERVICE,
             instance: format!("koba-{label}.{SERVICE}"),
             host: format!("koba-{label}.local"),
             text,
@@ -26,12 +28,24 @@ impl Announcement {
         })
     }
 
+    #[cfg(windows)]
+    pub(super) fn phone(device: &Device, address: Ipv4Addr, auth: &str) -> io::Result<Self> {
+        let mut result = Self::new(device, address, phone_protocol::PORT)?;
+        result.service = "_koba-phone._tcp.local";
+        let label = device.id.get(..8).ok_or_else(malformed)?;
+        result.instance = format!("phone-{label}.{}", result.service);
+        result.host = format!("phone-{label}.local");
+        txt(&mut result.text, &format!("auth={auth}"));
+        txt(&mut result.text, "v=2");
+        Ok(result)
+    }
+
     pub(super) fn response(&self, ttl: u32, echo: Option<&[u8]>) -> io::Result<Vec<u8>> {
         let mut reply = Reply::new(ttl, echo)?;
         let mut endpoint = vec![0; 4];
         put16(&mut endpoint, self.port);
         endpoint.extend(wire_name(&self.host)?);
-        reply.record(SERVICE, 12, &wire_name(&self.instance)?)?;
+        reply.record(self.service, 12, &wire_name(&self.instance)?)?;
         reply.record(&self.instance, 33, &endpoint)?;
         reply.record(&self.instance, 16, &self.text)?;
         reply.record(&self.host, 1, &self.address.octets())?;
@@ -59,7 +73,7 @@ impl Announcement {
     }
 
     fn matches(&self, name: &str, kind: u16) -> bool {
-        (name == SERVICE && matches!(kind, 12 | 255))
+        (name == self.service && matches!(kind, 12 | 255))
             || (name == self.instance && matches!(kind, 16 | 33 | 255))
             || (name == self.host && matches!(kind, 1 | 255))
     }
@@ -205,6 +219,23 @@ mod tests {
         put16(&mut packet, 12);
         put16(&mut packet, 0x8001);
         packet
+    }
+    #[test]
+    #[cfg(windows)]
+    fn phone_announcement_is_separate_from_home_assistant() {
+        let device = Device {
+            id: "12345678".into(),
+            name: "Test".into(),
+        };
+        let phone =
+            Announcement::phone(&device, Ipv4Addr::LOCALHOST, "nfc-0123456789abcdef").unwrap();
+        assert!(phone.question(&query()).is_none());
+        assert!(phone.matches("_koba-phone._tcp.local", 12));
+        assert_eq!(phone.port, 9173);
+        let packet = phone.response(120, None).unwrap();
+        let auth = b"auth=nfc-0123456789abcdef";
+        assert!(packet.windows(auth.len()).any(|x| x == auth));
+        check_records(&packet, 12, 120, true);
     }
     #[test]
     fn direct_query_echoes_id_and_question_without_cache_flush() {

@@ -32,6 +32,8 @@ impl eframe::App for Manager {
         #[cfg(any(windows, target_os = "linux"))]
         self.activate(ui.ctx(), frame);
         let state = self.receive(ui.ctx());
+        #[cfg(windows)]
+        self.phone_tap(ui.ctx());
         self.navigation_panel(ui, state.show_hotkeys(self.page));
         self.select_subscriptions(ui);
         self.central_panel(ui, &state);
@@ -51,6 +53,8 @@ impl Manager {
             return;
         };
         match instance.next(context, frame) {
+            #[cfg(windows)]
+            Some(Target::PhoneTap) => self.request_phone_tap(),
             Some(Target::Overview) => self.page = Page::Overview,
             Some(Target::Updates) => {
                 if let Some(updates) = &mut self.updates {
@@ -119,6 +123,8 @@ impl Manager {
                 Page::Device => self.device(ui, view, preferences),
                 Page::Hotkeys => self.hotkeys(ui, preferences, state.devices()),
                 Page::HomeAssistant => self.integration(ui, Section::HomeAssistant),
+                #[cfg(windows)]
+                Page::Phone => self.phone_page(ui),
                 Page::Mcp => self.integration(ui, Section::Mcp),
                 Page::Settings => self.settings(ui, preferences, state.devices()),
                 Page::About => self.about(ui, view),

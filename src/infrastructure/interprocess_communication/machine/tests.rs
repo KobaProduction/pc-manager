@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn fixture_firmware() -> FirmwareObservations {
     FirmwareObservations {
+        firmware_warning: None,
         charge_limit: Observation::Ready(ChargeLimit::Protection80),
         performance: Observation::Denied,
         microphone_desired_muted: Observation::Ready(false),

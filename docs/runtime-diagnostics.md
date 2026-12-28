@@ -14,6 +14,25 @@ The Rust Manager accepts the exact Git identity of a separately built runtime fo
 compatibility testing. It checks the session identity before opening the device
 stream. Local observations remain available when the machine service is absent.
 The client distinguishes that case from an incompatible service or runtime.
+
+On Windows, a connected machine service can still lose access to the BIOS.
+Overview, Device and the tray report WMI connection failures, access denial,
+timeouts and an unavailable firmware provider separately. For a connection
+failure, check Windows Management Instrumentation (`Winmgmt`) in Services.
+If the provider is unavailable, check the device firmware and OEM driver.
+Use Refresh after correcting the cause or wait for the next device sample.
+Unsupported hardware and unverified BIOS revisions do not imply a WMI outage.
+
+Each installed session grants the dedicated machine service SID only
+PROCESS_QUERY_LIMITED_INFORMATION on its own process. The service validates
+the active console and installed session image during firmware sampling and
+again before mutations. A read-only session keeps the measured values and
+reports the failure in the dashboard and Manager before a write is requested.
+The service reports a missing charge policy when a charge history exists,
+a mismatch with BIOS, inaccessible policy data and unsettled writes separately.
+Reselecting a limit saves it even if the BIOS currently reports that value.
+No history entry is replayed and an unsettled write stays blocked.
+
 Its separate per-user preferences connection reads live theme
 and language settings and requests changes by key. The GUI has no preferences-file
 access. It applies the snapshot returned by the authority and does not send an

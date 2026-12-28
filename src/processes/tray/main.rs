@@ -1,6 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+#[path = "../../interface_adapters/firmware_status.rs"]
+mod firmware_status;
+#[cfg(windows)]
 #[path = "../../infrastructure/tray/instance_lock.rs"]
 mod instance_lock;
 #[cfg(any(windows, target_os = "linux"))]

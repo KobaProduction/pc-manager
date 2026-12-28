@@ -154,6 +154,17 @@ impl Integrations {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn phone_addresses(&mut self) -> Vec<std::net::Ipv4Addr> {
+        self.receive();
+        self.state
+            .iter()
+            .flat_map(|state| &state.addresses)
+            .filter_map(|s| s.parse::<std::net::Ipv4Addr>().ok())
+            .filter(std::net::Ipv4Addr::is_private)
+            .collect()
+    }
+
     pub(crate) fn has_state(&self) -> bool {
         self.state.is_some()
     }

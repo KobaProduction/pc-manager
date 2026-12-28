@@ -32,12 +32,19 @@ impl Host {
             presence,
             actor: Actor {
                 tag: Tag::new(invalidate),
+                #[cfg(windows)]
+                phone: None,
                 access,
                 invalidations,
                 snapshot,
                 field,
             },
         })
+    }
+
+    #[cfg(windows)]
+    pub fn on_phone_tap(&mut self, action: impl FnMut() + Send + 'static) {
+        self.actor.phone = Some(Box::new(action));
     }
 
     pub fn presence(&self) -> watch::Receiver<Option<bool>> {
@@ -50,8 +57,13 @@ impl Host {
     }
 }
 
+#[cfg(windows)]
+type PhoneTap = Box<dyn FnMut() + Send>;
+
 struct Actor {
     tag: Tag,
+    #[cfg(windows)]
+    phone: Option<PhoneTap>,
     access: mpsc::Receiver<AccessJob>,
     invalidations: mpsc::Receiver<()>,
     snapshot: watch::Sender<Snapshot>,
@@ -61,6 +73,8 @@ struct Actor {
 impl Actor {
     async fn run(self) -> io::Result<()> {
         let mut tag = self.tag;
+        #[cfg(windows)]
+        let mut phone = self.phone;
         let mut requests = Requests::new(self.access, self.invalidations);
         while let Some(job) = requests.next().await {
             let (owned, commit) = tokio::task::spawn_blocking(move || {
@@ -70,6 +84,8 @@ impl Actor {
             .await
             .map_err(io::Error::other)?;
             tag = owned;
+            #[cfg(windows)]
+            commit.activate(*self.field.borrow(), &mut phone);
             commit.publish(&self.field, &self.snapshot);
         }
         Ok(())
@@ -117,6 +133,20 @@ struct Observation {
 }
 
 impl Observation {
+    #[cfg(windows)]
+    fn activate(&self, previous: Option<bool>, phone: &mut Option<PhoneTap>) {
+        if let Some(action) = phone
+            && self.phone_tap(previous)
+        {
+            action();
+        }
+    }
+    #[cfg(windows)]
+    fn phone_tap(&self, previous: Option<bool>) -> bool {
+        previous == Some(false)
+            && self.state.field == Some(true)
+            && self.state.phone_token().is_some()
+    }
     fn execute(tag: &mut impl TagPort, job: Request) -> Self {
         let Request::Access(AccessJob { operation, slot }) = job else {
             return Self {
@@ -172,4 +202,26 @@ enum Completion {
         domain::nfc::Status,
     ),
     Refresh(tokio::sync::oneshot::Sender<Snapshot>),
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn phone_tap_requires_field_edge_and_first_record() {
+    use domain::nfc::ndef::{Record, encode};
+    let mut event = Observation {
+        state: Snapshot {
+            status: Status::Ready,
+            field: Some(true),
+            ..Snapshot::default()
+        },
+        completion: None,
+    };
+    assert!(!event.phone_tap(Some(false)));
+    let tag = Record::phone(&[37; 32]);
+    event.state.content = encode(&[Record::text("Test", "en").unwrap(), tag.clone()]).unwrap();
+    assert!(!event.phone_tap(Some(false)));
+    event.state.content = encode(&[tag]).unwrap();
+    assert!(!event.phone_tap(None));
+    assert!(!event.phone_tap(Some(true)));
+    assert!(event.phone_tap(Some(false)));
 }

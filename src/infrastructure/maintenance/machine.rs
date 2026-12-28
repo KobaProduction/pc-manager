@@ -8,8 +8,8 @@ use domain::BuildIdentity;
 use interprocess_communication::machine::MachineClient;
 use windows_service::{
     service::{
-        Service, ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceState,
-        ServiceType,
+        Service, ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceSidType, ServiceStartType,
+        ServiceState, ServiceType,
     },
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
@@ -25,6 +25,7 @@ pub struct Host {
 }
 
 pub struct Previous {
+    sid_type: ServiceSidType,
     binary: PathBuf,
     start_type: ServiceStartType,
     running: bool,
@@ -67,12 +68,12 @@ impl Host {
         };
         let config = service.query_config().map_err(io::Error::other)?;
         validate_command(&binary, &config.executable_path)?;
-        let running = service
-            .query_status()
-            .map_err(io::Error::other)?
-            .current_state
-            != ServiceState::Stopped;
+        let status = service.query_status().map_err(io::Error::other)?;
+        let running = status.current_state != ServiceState::Stopped;
         Ok(Some(Previous {
+            sid_type: service
+                .get_config_service_sid_info()
+                .map_err(io::Error::other)?,
             binary,
             start_type: config.start_type,
             running,
@@ -104,6 +105,10 @@ impl Host {
         machine_policy::protect_policy()?;
         let start_type = previous.map_or(ServiceStartType::AutoStart, |old| old.start_type);
         let service = self.configure(&bin.join(BINARY), start_type)?;
+        // Assign the service its own SID. This does not change the LocalService account.
+        service
+            .set_config_service_sid_info(ServiceSidType::Unrestricted)
+            .map_err(io::Error::other)?;
         if previous.is_some_and(|old| !old.running) {
             return Ok(false);
         }
@@ -135,7 +140,10 @@ impl Host {
             return Ok(service);
         }
         self.manager
-            .create_service(&config, ServiceAccess::QUERY_STATUS | ServiceAccess::START)
+            .create_service(
+                &config,
+                ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG,
+            )
             .map_err(io::Error::other)
     }
 
@@ -144,6 +152,9 @@ impl Host {
             return self.remove();
         };
         let service = self.configure(&previous.binary, previous.start_type)?;
+        service
+            .set_config_service_sid_info(previous.sid_type)
+            .map_err(io::Error::other)?;
         if previous.running {
             service.start::<&str>(&[]).map_err(io::Error::other)?;
             wait(&service, ServiceState::Running)?;

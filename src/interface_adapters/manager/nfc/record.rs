@@ -70,8 +70,15 @@ impl Summary {
             edit: locale.text("Edit", "Изменить"),
         }
     }
-    fn opaque(record: &Record, locale: Locale) -> Self {
-        let (title, value) = if record.kind == b"com.xiaomi.mi_connect_service:externaltype" {
+    fn opaque_content(record: &Record, locale: Locale) -> (&'static str, String) {
+        if record.phone_token().is_some() {
+            (
+                "Koba PC Manager",
+                locale
+                    .text("Android pairing", "Подключение Android")
+                    .to_owned(),
+            )
+        } else if record.kind == b"com.xiaomi.mi_connect_service:externaltype" {
             (
                 locale.text("Xiaomi connection record", "Запись подключения Xiaomi"),
                 String::new(),
@@ -81,7 +88,10 @@ impl Summary {
                 locale.text("NDEF record", "Запись NDEF"),
                 String::from_utf8_lossy(&record.kind).into_owned(),
             )
-        };
+        }
+    }
+    fn opaque(record: &Record, locale: Locale) -> Self {
+        let (title, value) = Self::opaque_content(record, locale);
         Self {
             title,
             value,

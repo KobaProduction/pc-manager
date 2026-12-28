@@ -9,6 +9,7 @@ egui with OpenGL rendering. Available controls depend on the machine.
 
 - The Manager and tray display device state, expose supported controls and run saved presets.
 - The resident session owns settings, hotkeys, notifications, NFC and the Home Assistant and MCP integrations.
+- The [Android companion](docs/android-remote.ru.md) controls a Windows PC on the same local network. Open **Phone** to pair a touchpad and keyboard and optionally share the primary display with tap control.
 - The machine service handles diagnostics and qualified Windows firmware commands.
 - Xiaomi Redmi Book Pro 16 2024 (TM2309, BIOS RMAMT6B0P0A0A) is the verified Windows firmware target.
 

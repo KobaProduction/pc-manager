@@ -7,6 +7,7 @@ use eframe::egui::{self, Ui};
 pub(super) enum Action {
     None,
     Add,
+    PairPhone,
     Record(Change),
     Import,
     Export,
@@ -63,6 +64,7 @@ impl<'a> Editor<'a> {
             if ui.add_enabled(self.editable, add).clicked() {
                 action = Action::Add;
             }
+            self.add_pairing(ui, &mut action);
             self.feedback(ui);
             if self.reload(ui) {
                 action = Action::Refresh;
@@ -70,6 +72,26 @@ impl<'a> Editor<'a> {
             self.footer(ui, &mut action);
             action
         })
+    }
+    fn add_pairing(&self, ui: &mut Ui, action: &mut Action) {
+        if self
+            .draft
+            .records()
+            .first()
+            .is_none_or(|r| r.phone_token().is_none())
+        {
+            let add = egui::Button::new(
+                self.locale
+                    .text("Launch PC Manager via NFC", "Запуск PC Manager по NFC"),
+            );
+            if ui.add_enabled(self.editable, add).clicked() {
+                *action = Action::PairPhone;
+            }
+            ui.weak(self.locale.text(
+                "Moves pairing to the first record. Existing records stay on the tag.",
+                "Запись подключения станет первой. Остальные записи останутся на метке.",
+            ));
+        }
     }
     fn heading(&self, ui: &mut Ui) {
         let locale = self.locale;

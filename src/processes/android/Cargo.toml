@@ -1,0 +1,33 @@
+[package]
+name = "pc-manager-android"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pc_manager_android"
+path = "lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[build-dependencies]
+quick-xml = "=0.41.0"
+
+[dependencies]
+quircs = "=0.10.3"
+phone-protocol.workspace = true
+tokio.workspace = true
+egui = "=0.37.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "=0.37.0", default-features = false, features = ["android-native-activity", "default_fonts", "glow"] }
+android-activity = { version = "=0.6.1", features = ["native-activity"] }
+jni = "=0.21.1"
+winit = { version = "=0.30.13", default-features = false, features = ["android-native-activity"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+cognitive_complexity = "deny"

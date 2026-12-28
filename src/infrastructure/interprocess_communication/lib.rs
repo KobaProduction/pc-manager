@@ -306,6 +306,22 @@ struct LiveView {
 }
 
 impl LiveView {
+    fn degraded(&self) -> bool {
+        self.health != RuntimeHealth::Ready || self.snapshot.firmware_issue().is_some()
+    }
+
+    fn clear_recovered_failure(&mut self, was_degraded: bool) {
+        if was_degraded
+            && !self.degraded()
+            && matches!(
+                self.refresh,
+                RefreshState::Finished(RefreshResult::Failed | RefreshResult::TimedOut)
+            )
+        {
+            self.refresh = RefreshState::Idle;
+        }
+    }
+
     fn state(&self) -> ViewState {
         ViewState::Observing {
             snapshot: self.snapshot.clone(),
@@ -361,11 +377,13 @@ impl DeviceConnection<'_> {
     }
 
     fn update(&mut self, view: &mut LiveView, frame: &str) -> io::Result<()> {
+        let was_degraded = view.degraded();
         if frame.starts_with("PCM/1 OK ") {
             view.health = wire::parse_status(frame, self.identity)?;
         } else if let Some(result) = self.handle_frame(frame, &mut view.snapshot)? {
             view.refresh = RefreshState::Finished(result);
         }
+        view.clear_recovered_failure(was_degraded);
         Ok(())
     }
 

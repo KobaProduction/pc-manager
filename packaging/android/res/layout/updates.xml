@@ -1,0 +1,12 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <TextView style="@style/Label.Heading" android:id="@+id/updates_heading" android:text="@string/updates" android:accessibilityHeading="true" />
+    <LinearLayout style="@style/Stack" android:layout_marginTop="14dp" android:padding="16dp" android:background="@drawable/panel">
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="@string/version" android:layout_width="0dp" android:layout_weight="1" />
+            <TextView style="@style/Label" android:id="@+id/version" android:layout_width="wrap_content" android:textColor="@color/accent" />
+        </LinearLayout>
+        <Switch style="@style/Toggle" android:id="@+id/automatic" android:text="@string/automatic" />
+        <TextView style="@style/Label.Note" android:id="@+id/update_status" android:accessibilityLiveRegion="polite" />
+        <Button style="@style/Action" android:id="@+id/check" android:layout_marginTop="14dp" />
+    </LinearLayout>
+</merge>

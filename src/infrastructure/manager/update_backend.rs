@@ -2,8 +2,8 @@ use reqwest::{blocking::Client, redirect};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 const ONE_DAY: Duration = Duration::from_hours(24);
-const RELEASES: &str = "https://api.github.com/repositories/1407669664/releases?per_page=100";
-const FEED_LIMIT: u64 = 1_048_576;
+const RELEASES: &str = "https://api.github.com/repositories/1407669664/releases";
+const FEED_LIMIT: u64 = 4_194_304;
 const PACKAGE_LIMIT: u64 = 256 * 1024 * 1024;
 use interprocess_communication::installed::InstalledRuntime;
 use reqwest::Url;
@@ -83,10 +83,10 @@ impl application::updates::UpdateDelivery for GithubReleases {
 }
 
 pub(super) fn find_update(installed: [u32; 3]) -> io::Result<Option<Release>> {
-    let releases = release_feed()?;
-    let latest = releases
+    let channel = installed_channel()?;
+    let latest = release_feed(channel)?
         .into_iter()
-        .filter_map(stable_release)
+        .filter_map(|record| channel.select(record))
         .max_by_key(|(version, _)| *version);
     let Some((latest, release)) = latest else {
         return Err(io::Error::other(
@@ -103,16 +103,26 @@ pub(super) fn find_update(installed: [u32; 3]) -> io::Result<Option<Release>> {
     }))
 }
 
-fn stable_release(release: ReleaseRecord) -> Option<([u32; 3], ReleaseRecord)> {
-    if release.draft || release.prerelease || !trusted_release(&release.html_url) {
-        return None;
+#[path = "update_channel.rs"]
+mod channel;
+use channel::{Channel, installed_channel};
+
+fn release_feed(channel: Channel) -> io::Result<Vec<ReleaseRecord>> {
+    let path = match channel {
+        Channel::Stable => "/latest",
+        Channel::Nightly => "?per_page=100",
+    };
+    let bytes = fetch_feed(path)?;
+    match channel {
+        Channel::Stable => serde_json::from_slice(&bytes).map(|release| vec![release]),
+        Channel::Nightly => serde_json::from_slice(&bytes),
     }
-    let version = version(&release.tag_name)?;
-    Some((version, release))
+    .map_err(io::Error::other)
 }
-fn release_feed() -> io::Result<Vec<ReleaseRecord>> {
+
+fn fetch_feed(path: &str) -> io::Result<Vec<u8>> {
     let response = client(Duration::from_secs(10))?
-        .get(RELEASES)
+        .get(format!("{RELEASES}{path}"))
         .header("Accept", "application/vnd.github+json")
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
@@ -122,7 +132,7 @@ fn release_feed() -> io::Result<Vec<ReleaseRecord>> {
     if bytes.len() as u64 > FEED_LIMIT {
         return Err(io::Error::other("GitHub release feed exceeds size limit"));
     }
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
+    Ok(bytes)
 }
 
 pub(super) fn select_asset(release: &ReleaseRecord, label: &str) -> Option<Asset> {
@@ -132,7 +142,13 @@ pub(super) fn select_asset(release: &ReleaseRecord, label: &str) -> Option<Asset
         "x86" => "x86",
         _ => return None,
     };
-    package_names(label, platform)
+    let nightly = format!("nightly-{label}");
+    let file_label = if release.prerelease {
+        nightly.as_str()
+    } else {
+        label
+    };
+    package_names(file_label, platform)
         .into_iter()
         .find_map(|name| matching_package(release, name))
 }

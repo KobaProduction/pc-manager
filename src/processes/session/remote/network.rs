@@ -151,7 +151,7 @@ impl Endpoints {
         AdminState {
             settings: settings.public(),
             home_assistant_activity: homes.activity(&settings.home_assistant),
-            addresses: links.iter().map(|link| link.ip.to_string()).collect(),
+            addresses: display_addresses(links),
             home_assistant_ready: ha.is_some_and(|active| active.listener.running()),
             mcp_ready: mcp.is_some_and(|active| active.listener.running()),
             mcp_authority: mcp.and_then(|active| active.authority.clone()),
@@ -224,6 +224,14 @@ impl Endpoints {
             Err(error) => eprintln!("Koba MCP listener: {error}"),
         }
     }
+}
+
+// Prefer routed adapters over host-only virtual networks in the UI.
+// Keep listener and discovery order unchanged.
+fn display_addresses(links: &[interfaces::Link]) -> Vec<String> {
+    let mut sorted = links.to_vec();
+    sorted.sort_by_key(|link| !link.has_gateway);
+    sorted.iter().map(|link| link.ip.to_string()).collect()
 }
 
 fn lan_addresses(settings: &config::Listener, links: &[interfaces::Link]) -> Vec<Ipv4Addr> {
@@ -309,4 +317,18 @@ fn spawn_discovery(gateway: &Gateway, port: u16, addresses: &[interfaces::Link])
         addresses.to_vec(),
         gateway.gate.subscribe(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn phone_prefers_routed_interfaces_without_losing_manual_options() {
+        let local = interfaces::Link::new("192.168.56.1".parse().unwrap(), 24, None).unwrap();
+        let mut wifi = interfaces::Link::new("192.168.10.2".parse().unwrap(), 24, None).unwrap();
+        wifi.has_gateway = true;
+        let links = [local, wifi];
+        assert_eq!(display_addresses(&links), ["192.168.10.2", "192.168.56.1"]);
+        assert_eq!(display_addresses(&[local]), ["192.168.56.1"]);
+    }
 }

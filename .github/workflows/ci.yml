@@ -1,19 +1,57 @@
-name: Desktop CI
+name: PC Manager channels
 on:
   push:
-    branches: [main, release, 'codex/**']
+    branches: [main, 'codex/**']
+    tags: ['v*', 'android-v*', 'ha-v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      component:
+        type: choice
+        description: Retry one Nightly on main
+        options: [desktop, android, ha]
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: pc-manager-${{ github.ref }}
+  queue: max
+  cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      publish: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+      android: ${{ steps.plan.outputs.android }}
+      ha: ${{ steps.plan.outputs.ha }}
+      desktop_tag: ${{ steps.plan.outputs.desktop_tag }}
+      android_tag: ${{ steps.plan.outputs.android_tag }}
+      ha_tag: ${{ steps.plan.outputs.ha_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: python tests/git_version_tests.py
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          PRODUCT: ${{ inputs.component }}
+        run: python tools/release_plan.py
+
   desktop:
+    needs: plan
+    if: needs.plan.outputs.desktop == 'true'
+    env:
+      PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
     name: Rust / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -25,6 +63,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
@@ -71,7 +110,7 @@ jobs:
       - name: Upload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: packages-${{ runner.os }}
+          name: desktop-packages-${{ runner.os }}
           path: |
             dist/*.exe
             dist/*.deb
@@ -79,63 +118,198 @@ jobs:
             dist/*.identity.json
           if-no-files-found: error
 
-  release:
-    needs: [desktop]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/release'
+  publish-desktop:
+    needs: [plan, desktop]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
-      actions: read
       contents: write
+    env:
+      PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
+      PRODUCT_TAG: ${{ needs.plan.outputs.desktop_tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: packages-*
+          pattern: desktop-packages-*
           merge-multiple: true
           path: packages
-      - name: Publish packages
+      - name: Publish verified desktop assets
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+        run: python tools/publish_product.py desktop
 
-        shell: bash
+  android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
+    env:
+      PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - &android-checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &android-python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - &android-toolchain
+        name: Install Android SDK and Rust targets
+        run: |
+          rustup toolchain install 1.95.0-x86_64-pc-windows-msvc --profile minimal --target aarch64-linux-android,x86_64-linux-android
+          if ($LASTEXITCODE) { throw 'Rust installation failed' }
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'platforms;android-35' 'build-tools;35.0.1' 'ndk;27.2.12479018'
+      - name: Validate Android clients and both signing channels with disposable keys
+        run: |
+          cargo +1.95.0-x86_64-pc-windows-msvc test --locked -p pc-manager-android -p phone-protocol --lib
+          if ($LASTEXITCODE) { throw 'Android tests failed' }
+          ./tests/android_signing.ps1
+
+  sign-android:
+    needs: [plan, android]
+    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.android == 'true'
+    environment: ${{ needs.plan.outputs.channel }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
+      SIGNING_PREFIX: ${{ needs.plan.outputs.channel == 'nightly' && 'PC_MANAGER_ANDROID_NIGHTLY_' || 'PC_MANAGER_ANDROID_STABLE_' }}
+    steps:
+      - *android-checkout
+      - *android-python
+      - *android-toolchain
+      - name: Sign selected channel
+        env:
+          SIGNING_KEY: ${{ secrets[format('{0}SIGNING_KEY', env.SIGNING_PREFIX)] }}
+          STORE_PASSWORD: ${{ secrets[format('{0}STORE_PASSWORD', env.SIGNING_PREFIX)] }}
+          KEY_PASSWORD: ${{ secrets[format('{0}KEY_PASSWORD', env.SIGNING_PREFIX)] }}
+          KEY_ALIAS: ${{ vars[format('{0}KEY_ALIAS', env.SIGNING_PREFIX)] }}
+          CERT_SHA256: ${{ vars[format('{0}CERT_SHA256', env.SIGNING_PREFIX)] }}
+        run: ./tools/sign-android-ci.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-packages-universal
+          path: |
+            dist/*.apk
+            dist/*.apk.identity.json
+          if-no-files-found: error
+
+  publish-android:
+    needs: [plan, sign-android]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
+      PRODUCT_TAG: ${{ needs.plan.outputs.android_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: android-packages-*
+          merge-multiple: true
+          path: packages
+      - name: Publish verified android assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_product.py android
+
+  ha:
+    needs: plan
+    if: needs.plan.outputs.ha == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: python -m pip install aiohttp cryptography
+      - run: python tests/test_home_assistant_client.py
+      - run: python tools/package_ha.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ha-packages
+          path: dist/ha
+          if-no-files-found: error
+
+  publish-ha:
+    concurrency:
+      group: pc-manager-hacs-distribution
+      queue: max
+    needs: [plan, ha]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
+      MIRROR: ${{ vars.PC_MANAGER_HACS_REPOSITORY }}
+    steps:
+      - name: Require a separate HACS distribution repository
+        run: |
+          [[ "$MIRROR" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ && "${MIRROR,,}" != "${GITHUB_REPOSITORY,,}" ]] || {
+            echo "::error::Set PC_MANAGER_HACS_REPOSITORY to a separate HACS repository"; exit 1;
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ha-packages
+          path: package
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ vars.PC_MANAGER_HACS_REPOSITORY }}
+          token: ${{ secrets.PC_MANAGER_HACS_TOKEN }}
+          path: mirror
+          ref: main
+          fetch-depth: 0
+      - name: Publish only the Home Assistant integration
+        env:
+          GH_TOKEN: ${{ secrets.PC_MANAGER_HACS_TOKEN }}
+          SOURCE_TAG: ${{ needs.plan.outputs.ha_tag }}
         run: |
           set -euo pipefail
-          python - <<'PY' > release-identity.txt
-          import hashlib, json, os
-          from pathlib import Path
-          packages = Path('packages')
-          artifacts = [path for path in packages.iterdir() if path.suffix in {'.deb', '.exe', '.rpm'}]
-          assert {path.suffix for path in artifacts} == {'.deb', '.exe', '.rpm'}, 'Package missing'
-          identities = []
-          for artifact in artifacts:
-              identity = json.loads(artifact.with_name(artifact.name + '.identity.json').read_text(encoding='utf-8'))
-              with artifact.open('rb') as binary:
-                  assert hashlib.file_digest(binary, 'sha256').hexdigest() == identity['artifactSha256']
-              identities.append(identity)
-          expected = identities[0]
-          for identity in identities:
-              assert not identity['dirty'] and identity['commit'] == os.environ['GITHUB_SHA']
-              assert all(identity[key] == expected[key] for key in ('version', 'build', 'releaseTag', 'channel'))
-          assert expected['channel'] == 'stable' and expected['releaseTag'] == 'v' + expected['version']
-          print(expected['version'])
-          print(expected['releaseTag'])
-          PY
-          version="$(sed -n '1p' release-identity.txt)"
-          tag="$(sed -n '2p' release-identity.txt)"
-          (cd packages && sha256sum ./* > ../SHA256SUMS.txt)
-          mv SHA256SUMS.txt packages/
-          printf 'Unsigned build.\n\nSource commit: %s\n' "$GITHUB_SHA" > release-notes.txt
-          main_sha=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')
-          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
-            echo "::error::Release commit must match the current main branch."
-            exit 1
+          version=$(jq -er .version package/repository/custom_components/pc_manager/manifest.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(b0)?$ ]]
+          flags=(--latest)
+          if [[ "$PC_MANAGER_CHANNEL" == nightly ]]; then
+            [[ "$SOURCE_TAG" == "ha-nightly-${version%b0}" && "$version" == *b0 ]]
+            flags=(--prerelease --latest=false)
+          else
+            [[ "$SOURCE_TAG" == "ha-v$version" && "$version" != *b0 ]]
           fi
-          runs="repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1"
-          if [[ "$(gh api "$runs" --jq '.workflow_runs[0].conclusion')" != success ]]; then
-            echo "::error::Wait for successful Desktop CI on main for $GITHUB_SHA before publishing."
-            exit 1
+          cmp <(unzip -p package/pc_manager.zip manifest.json) package/repository/custom_components/pc_manager/manifest.json
+          cd mirror
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git rm -r --ignore-unmatch -- custom_components/pc_manager
+          mkdir -p custom_components
+          cp -R ../package/repository/custom_components/pc_manager custom_components/
+          cp ../package/repository/{README.md,LICENSE,hacs.json} .
+          git add -- custom_components/pc_manager README.md LICENSE hacs.json
+          if ! git diff --cached --quiet; then
+            git commit -m "$SOURCE_TAG from $GITHUB_SHA"
+            git push origin HEAD:main
           fi
-          gh release create "$tag" packages/* --target "$GITHUB_SHA" --title "Koba PC Manager" --notes-file release-notes.txt
+          gh release create "v$version" ../package/pc_manager.zip --repo "$MIRROR" --target "$(git rev-parse HEAD)" \
+            --title "PC Manager $version" --notes "Source $GITHUB_REPOSITORY@$GITHUB_SHA" "${flags[@]}"

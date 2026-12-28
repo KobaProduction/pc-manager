@@ -1,0 +1,282 @@
+package com.kobaproduction.remote;
+
+import android.app.*;
+import android.content.*;
+import android.content.res.Configuration;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.nfc.NfcAdapter;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.util.Locale;
+
+public final class MainActivity extends NativeActivity {
+    static { System.loadLibrary("pc_manager_android"); }
+    private native boolean pair(String address, String value, boolean password);
+    private native void control(int action);
+
+    private Dialog home;
+    private RemotePanel remote;
+    private ConnectPage page;
+    private Discovery discovery;
+    private Scanner scanner;
+    private AndroidUpdates updates;
+    SharedPreferences preferences;
+    TouchpadSettings.Draft padDraft;
+    private boolean foreground, ready, connected, connecting, settings;
+    Context localized;
+    private ConnectionDialog form;
+    private boolean offerTag;
+    private boolean ru;
+    String tag;
+    private NfcAdapter nfc;
+
+    int language() {
+        int fallback=preferences.contains("ru") ? (preferences.getBoolean("ru",false)?1:2) : 0;
+        return preferences.getInt("language",fallback);
+    }
+
+    private void configureLocale() {
+        Locale locale=language()==0 ? getResources().getConfiguration().getLocales().get(0)
+            : language()==1 ? Locale.forLanguageTag("ru") : Locale.ENGLISH;
+        ru="ru".equals(locale.getLanguage());
+        Configuration config=new Configuration();
+        config.setLocale(locale);
+        ContextThemeWrapper theme=new ContextThemeWrapper(this,android.R.style.Theme_Material_NoActionBar);
+        theme.applyOverrideConfiguration(config);
+        localized=theme;
+    }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        preferences=getSharedPreferences("client", MODE_PRIVATE);
+        configureLocale();
+        remote = new RemotePanel(this);
+        nfc=NfcAdapter.getDefaultAdapter(this);
+        discovery=new Discovery(this, this::devicesChanged);
+        updates=new AndroidUpdates(this, () -> { if(page!=null) page.updateStatus(); });
+        home=new Dialog(this, android.R.style.Theme_Material_NoActionBar);
+        home.setCanceledOnTouchOutside(false);
+        home.setOnCancelListener(d -> back());
+        home.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        home.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if(Build.VERSION.SDK_INT>=30)home.getWindow().setDecorFitsSystemWindows(false);
+        home.getWindow().setStatusBarColor(getColor(R.color.background));
+        home.getWindow().setNavigationBarColor(getColor(R.color.background));
+        rebuild();
+        updates.automatic();
+        handleTag(getIntent());
+    }
+
+    private void back() {
+        if(connecting) closeForm();
+        else if(settings) settings(false);
+        else { finish(); return; }
+        if(!isFinishing()) home.show();
+    }
+
+    @Override public void onBackPressed() {
+        if(connected) { if (!remote.back()) control(0); } else back();
+    }
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (page == null) return;
+        configureLocale();
+        rebuild();
+        if (form != null) form.resize();
+        if (connected) remote.resize();
+    }
+
+    private void rebuild() {
+        if (page != null) page.dispose();
+        page = new ConnectPage(this, discovery, updates, settings);
+        home.setContentView(page.layout());
+        if (!connected && !isFinishing() && !home.isShowing()) home.show();
+    }
+
+    void settings(boolean open) {
+        settings = open;
+        padDraft = open ? new TouchpadSettings.Draft(preferences) : null;
+        rebuild();
+        refresh();
+    }
+
+    void language(int choice) {
+        preferences.edit().putInt("language", choice).apply();
+        configureLocale();
+        control(ru ? 2 : 1);
+        rebuild();
+    }
+
+    boolean matches(Discovery.Computer pc) {
+        return tag != null && pc.auth.equals("nfc-" + tag.substring(4, 20));
+    }
+
+    private void devicesChanged() {
+        if (page == null) return;
+        page.devices();
+        if (!offerTag || !foreground || settings || form != null || connecting || connected) return;
+        for (Discovery.Computer pc : discovery.devices()) {
+            if (matches(pc)) {
+                open(pc, null);
+                return;
+            }
+        }
+    }
+
+    void open(Discovery.Computer pc, String qr) {
+        if (form != null || settings || connecting || connected) return;
+        offerTag = false;
+        page.message(0);
+        form = new ConnectionDialog(this, pc, qr);
+        form.open(ready);
+    }
+
+    void closeForm() {
+        if (connecting) control(0);
+        dismissForm();
+    }
+
+    private void dismissForm() {
+        if (form != null) form.close();
+        form = null;
+    }
+
+    void connect(String ip, String key, boolean password) {
+        if (!ready || connecting || connected || form == null) return;
+        if (!pair(ip, key, password)) {
+            form.message(R.string.invalid);
+            return;
+        }
+        connecting = true;
+        form.busy(true);
+        refresh();
+    }
+
+    public void remoteUi(int action) {
+        if (connected && !isDestroyed() && !isFinishing()) remote.handle(action);
+    }
+
+    // Only the Rust session can report successful authentication.
+    public void linkStatus(int status) {
+        if (isFinishing() || isDestroyed() || page == null) return;
+        if (status >= 100) {
+            if (form != null) form.compare(status - 100);
+            return;
+        }
+        if (!ready) control(ru ? 2 : 1);
+        ready = true;
+        connecting = false;
+        connected = status == 1;
+        if (connected) {
+            if (form != null) form.remember();
+            dismissForm();
+            tag = null;
+            home.dismiss();
+            remote.start();
+        } else {
+            remote.stop();
+            if (!home.isShowing() && foreground) home.show();
+            int error = status == 2 ? R.string.unreachable : status == 3 ? R.string.disconnected
+                : status == 4 ? R.string.rejected : 0;
+            if (form != null) {
+                form.busy(false);
+                form.message(error);
+            } else page.message(error);
+        }
+        refresh();
+    }
+    @Override public void onResume() {
+        super.onResume();
+        foreground=true;
+        devicesChanged();
+        if(!connected && home!=null && !home.isShowing()) home.show();
+        refresh();
+    }
+    @Override public void onPause() {
+        foreground=false;
+        remote.pause();
+        if(scanner!=null) scanner.close();
+        refresh();
+        super.onPause();
+    }
+    @Override public void onDestroy() {
+        remote.stop();
+        dismissForm();
+        if(page!=null) page.dispose();
+        discovery.stop();
+        updates.close();
+        home.dismiss();
+        page=null;
+        super.onDestroy();
+    }
+    void refresh() {
+        boolean active =foreground && !settings && !connected && !connecting;
+        if(active && (tag!=null || preferences.getBoolean("discover",true))) discovery.start();
+        else discovery.stop();
+        if(nfc==null) return;
+        try {
+            if(active && preferences.getBoolean("nfc",true)) {
+                nfc.enableReaderMode(this, found -> {android.nfc.tech.Ndef tech=android.nfc.tech.Ndef.get(found);android.nfc.NdefMessage message=tech==null?null:tech.getCachedNdefMessage();runOnUiThread(()->tapped(message));},
+                    NfcAdapter.FLAG_READER_NFC_V | NfcAdapter.FLAG_READER_NFC_A |
+                    NfcAdapter.FLAG_READER_NFC_B, null);
+            } else nfc.disableReaderMode(this);
+        } catch(IllegalStateException | SecurityException ignored) {}
+    }
+    boolean supportsNfc(){return nfc!=null;}
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        handleTag(intent);
+    }
+    @SuppressWarnings("deprecation")
+    private void handleTag(Intent intent){
+        if(!NfcAdapter.ACTION_NDEF_DISCOVERED.equals(intent.getAction()) || connected || connecting || form!=null)return;
+        try{
+            Parcelable[] data=intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES);
+            if(data!=null && data.length>0 && data[0] instanceof android.nfc.NdefMessage){
+                tag=readTag((android.nfc.NdefMessage)data[0]);
+                if(tag!=null){offerTag=true;settings=false;rebuild();refresh();devicesChanged();}
+            }
+        }catch(RuntimeException invalid){tag=null;}
+    }
+    static String readTag(android.nfc.NdefMessage msg){
+        if(msg==null || msg.getRecords().length==0)return null;
+        android.nfc.NdefRecord record=msg.getRecords()[0];
+        if(!"application/vnd.kobaproduction.pcmanager".equals(record.toMimeType()))return null;
+        byte[] raw=record.getPayload();
+        if(raw.length!=32)return null;
+        StringBuilder text=new StringBuilder("nfc:");
+        for(byte b:raw)text.append(String.format(Locale.ROOT,"%02x",b&255));
+        return text.toString();
+    }
+    private void tapped(android.nfc.NdefMessage msg) {
+        if(!foreground || page==null || settings || connecting || connected || form!=null) return;
+        tag=readTag(msg);
+        refresh();
+        offerTag=tag!=null;
+        page.beginSearch();
+        devicesChanged();
+        if(tag==null) page.message(R.string.bad_tag);
+    }
+    void scan() {
+        if(checkSelfPermission(android.Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA},7);
+        } else openScanner();
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] grants) {
+        super.onRequestPermissionsResult(code,permissions,grants);
+        if(code!=7 || page==null) return;
+        if(grants.length>0 && grants[0]==PackageManager.PERMISSION_GRANTED) openScanner();
+        else page.message(R.string.no_camera);
+    }
+    private void openScanner(){
+        if(scanner!=null) scanner.close();
+        scanner=new Scanner(this, value -> {
+            if(value==null) page.message(R.string.camera_error);
+            else open(null,value);
+        });
+        scanner.open();
+    }
+}

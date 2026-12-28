@@ -59,6 +59,7 @@ fn devices() -> DeviceSnapshot {
         revision: 1,
         profile: None,
         telemetry: Observation::NotImplemented,
+        firmware_warning: None,
         charge_limit: Observation::NotImplemented,
         performance: Observation::NotImplemented,
         microphone_muted: Observation::NotImplemented,
@@ -84,11 +85,7 @@ fn preferences() -> PreferencePublication {
 }
 
 fn test_link() -> Link {
-    Link {
-        ip: "192.0.2.1".parse().unwrap(),
-        prefix_length: 24,
-        mac: None,
-    }
+    Link::new("192.0.2.1".parse().unwrap(), 24, None).unwrap()
 }
 
 fn setup(settings: watch::Receiver<Arc<Settings>>, commands: mpsc::Sender<ControlJob>) -> Setup {

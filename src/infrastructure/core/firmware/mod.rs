@@ -1,3 +1,4 @@
+mod errors;
 mod wmi;
 
 use std::io;
@@ -6,7 +7,7 @@ use domain::{
     ChargeLimit, Observation, PerformanceProfile,
     controls::{FirmwareCommand, Outcome},
     device_profile::DeviceProfile,
-    firmware::FirmwareObservations,
+    firmware::{FirmwareIssue, FirmwareObservations},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,8 +51,7 @@ impl Sensor {
 enum Fault {
     Unsupported,
     Unverified,
-    Denied,
-    Unavailable,
+    Access(FirmwareIssue),
     Failed,
     Unknown,
 }
@@ -61,18 +61,23 @@ impl Fault {
         match self {
             Self::Unsupported => Observation::Unsupported,
             Self::Unverified => Observation::Unverified,
-            Self::Denied => Observation::Denied,
-            Self::Unavailable => Observation::Unavailable,
-            Self::Failed => Observation::Failed,
+            Self::Access(reason) => Observation::FirmwareError(reason),
+            Self::Failed => Observation::FirmwareError(FirmwareIssue::ReadFailed),
             Self::Unknown => Observation::OutcomeUnknown,
         }
     }
 }
 
 pub fn read() -> io::Result<FirmwareObservations> {
-    let profile = crate::smb::read()?;
-    let qualification = qualify(&profile);
-    let source = qualification.and_then(|()| wmi::Reader::open());
+    Ok(read_with(&crate::smb::read()?, wmi::Reader::open))
+}
+
+fn read_with(
+    profile: &DeviceProfile,
+    open: impl FnOnce() -> Result<wmi::Reader, Fault>,
+) -> FirmwareObservations {
+    let qualification = qualify(profile);
+    let source = qualification.and_then(|()| open());
     let read = |sensor| read_sensor(source.as_ref().map_err(|fault| *fault)?, sensor);
     let charge_limit = observe(read(Sensor::Charge).and_then(|reply| charge_limit(&reply)));
     let performance = observe(read(Sensor::Performance).and_then(|reply| performance(&reply)));
@@ -81,11 +86,12 @@ pub fn read() -> io::Result<FirmwareObservations> {
     } else {
         qualification.and(Err(Fault::Unverified))
     };
-    Ok(FirmwareObservations {
+    FirmwareObservations {
+        firmware_warning: None,
         charge_limit,
         performance,
         microphone_desired_muted: observe(microphone),
-    })
+    }
 }
 
 fn read_sensor(source: &wmi::Reader, sensor: Sensor) -> Result<[u8; 32], Fault> {
@@ -191,8 +197,13 @@ impl Fault {
         match self {
             Self::Unsupported => Outcome::Unsupported,
             Self::Unverified => Outcome::Unverified,
-            Self::Denied => Outcome::Denied,
-            Self::Unavailable => Outcome::Unavailable,
+            Self::Access(FirmwareIssue::WmiDenied | FirmwareIssue::ServiceDenied) => {
+                Outcome::Denied
+            }
+            Self::Access(FirmwareIssue::WmiReadFailed | FirmwareIssue::ReadFailed) => {
+                Outcome::Failed
+            }
+            Self::Access(_) => Outcome::Unavailable,
             Self::Failed => Outcome::Failed,
             Self::Unknown => Outcome::Unknown,
         }

@@ -23,6 +23,12 @@ pub(crate) mod projection;
 mod tls;
 
 mod network;
+#[cfg(windows)]
+#[path = "../../../interface_adapters/session/phone.rs"]
+mod phone;
+#[cfg(windows)]
+#[path = "../../../infrastructure/session/phone_desktop.rs"]
+mod phone_desktop;
 #[path = "../../../interface_adapters/session/home_presence.rs"]
 mod presence;
 #[path = "../../../interface_adapters/session/websocket.rs"]
@@ -143,26 +149,46 @@ async fn admin(
     state: watch::Receiver<Arc<AdminState>>,
     mut jobs: mpsc::Receiver<AdminJob>,
 ) -> io::Result<()> {
+    #[cfg(windows)]
+    let phone_slot = Arc::new(tokio::sync::Semaphore::new(1));
     while let Some(job) = jobs.recv().await {
         if job.complete.is_closed() {
             continue;
         }
-        let output = match job.op {
-            AdminOperation::Change(change) => {
-                gateway
-                    .change(crate::integration_command::IntegrationMutation::Change(
-                        change,
-                    ))
-                    .await
-            }
-            AdminOperation::PairingCode => gateway.issue_pairing_code().map(Some),
-        };
+        let output = admin_operation(
+            &gateway,
+            job.op,
+            #[cfg(windows)]
+            &phone_slot,
+        )
+        .await;
         let reply = admin_reply(&gateway, &state.borrow(), output);
         let _ = job.complete.send(reply);
     }
     Ok(())
 }
 
+async fn admin_operation(
+    gateway: &Gateway,
+    operation: AdminOperation,
+    #[cfg(windows)] phone_slot: &Arc<tokio::sync::Semaphore>,
+) -> Result<Option<String>, &'static str> {
+    match operation {
+        AdminOperation::Change(change) => {
+            gateway
+                .change(crate::integration_command::IntegrationMutation::Change(
+                    change,
+                ))
+                .await
+        }
+        #[cfg(windows)]
+        AdminOperation::Phone(request) => {
+            phone::start(request, phone_slot.clone(), gateway.device.clone());
+            Ok(None)
+        }
+        AdminOperation::PairingCode => gateway.issue_pairing_code().map(Some),
+    }
+}
 fn admin_reply(
     gateway: &Gateway,
     current: &AdminState,

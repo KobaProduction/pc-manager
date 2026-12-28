@@ -15,7 +15,25 @@ pub struct Record {
     pub payload: Vec<u8>,
 }
 
+const PAIRING_MIME: &[u8] = b"application/vnd.kobaproduction.pcmanager";
 impl Record {
+    #[must_use]
+    pub fn phone(nonce: &[u8; 32]) -> Self {
+        Self {
+            tnf: 2,
+            kind: PAIRING_MIME.to_vec(),
+            id: Vec::new(),
+            payload: nonce.to_vec(),
+        }
+    }
+    #[must_use]
+    pub fn phone_token(&self) -> Option<&[u8; 32]> {
+        if self.tnf != 2 || self.kind != PAIRING_MIME {
+            return None;
+        }
+        self.payload.as_slice().try_into().ok()
+    }
+
     /// # Errors
     /// Returns invalid data for an empty, non-ASCII or oversized language code.
     pub fn text(text: &str, language: &str) -> Result<Self, Status> {

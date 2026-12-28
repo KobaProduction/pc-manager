@@ -1,0 +1,42 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:background="@drawable/modal">
+    <LinearLayout style="@style/Stack" android:padding="20dp">
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label.Title" android:id="@+id/dialog_title" android:accessibilityHeading="true"
+                android:textSize="21sp" android:layout_width="0dp" android:layout_weight="1" />
+            <ImageButton style="@style/Tool" android:id="@+id/close" android:src="@drawable/ic_close"
+                android:layout_marginEnd="-8dp" android:contentDescription="@string/close" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row" android:id="@+id/computer" android:layout_marginTop="10dp">
+            <ImageView style="@style/Icon" android:src="@drawable/ic_pc" />
+            <LinearLayout style="@style/Stack" android:layout_marginStart="12dp">
+                <TextView style="@style/Label" android:id="@+id/name" android:fontFamily="sans-serif-medium" />
+                <TextView style="@style/Label.Note" android:id="@+id/host" android:layout_marginTop="2dp" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout style="@style/Stack" android:id="@+id/manual" android:layout_marginTop="12dp">
+            <TextView style="@style/Label.Caption" android:text="@string/ip" android:labelFor="@+id/address" />
+            <EditText style="@style/Field" android:id="@id/address" android:inputType="phone" android:maxLength="15"
+                android:hint="@string/ip_hint" android:imeOptions="actionNext" />
+            <TextView style="@style/Label.Caption" android:text="@string/method" android:layout_marginTop="16dp" />
+            <RadioGroup style="@style/Row" android:background="@drawable/input" android:padding="4dp"
+                android:id="@+id/method" android:contentDescription="@string/method">
+                <RadioButton style="@style/Action.Mode" android:id="@+id/code" android:text="@string/code"
+                    android:button="@null" android:gravity="center" />
+                <RadioButton style="@style/Action.Mode" android:id="@+id/password" android:text="@string/password"
+                    android:button="@null" android:gravity="center" />
+            </RadioGroup>
+        </LinearLayout>
+        <LinearLayout style="@style/Stack" android:id="@+id/credentials" android:layout_marginTop="16dp">
+            <TextView style="@style/Label.Caption" android:id="@+id/key_label" android:labelFor="@+id/secret" />
+            <EditText style="@style/Field" android:id="@id/secret" />
+        </LinearLayout>
+        <TextView style="@style/Label.Note" android:id="@+id/description" android:layout_marginTop="16dp" />
+        <TextView style="@style/Label.Title" android:id="@+id/comparison" android:textColor="@color/accent"
+            android:letterSpacing="0.14" android:gravity="center" android:textSize="30sp"
+            android:layout_marginTop="12dp" android:visibility="gone" android:accessibilityLiveRegion="polite" />
+        <TextView style="@style/Label.Error" android:id="@+id/error" />
+        <Button style="@style/Action" android:id="@+id/submit" android:text="@string/connect" android:layout_marginTop="20dp" />
+    </LinearLayout>
+</ScrollView>

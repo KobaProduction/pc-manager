@@ -1,0 +1,10 @@
+<resources>
+    <color name="background">#10171A</color>
+    <color name="surface">#1C272B</color>
+    <color name="line">#324044</color>
+    <color name="text">#F1F7F6</color>
+    <color name="muted">#ADBDC0</color>
+    <color name="accent">#74E6C5</color>
+    <color name="tint">#173C37</color>
+    <color name="error">#FFB4AB</color>
+</resources>

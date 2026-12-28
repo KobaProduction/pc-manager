@@ -4,9 +4,9 @@ use windows_sys::Win32::{
     Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, ERROR_SUCCESS},
     NetworkManagement::{
         IpHelper::{
-            GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-            GetAdaptersAddresses, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211,
-            IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
+            GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+            GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_ETHERNET_CSMACD,
+            IF_TYPE_IEEE80211, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
         },
         Ndis::IfOperStatusUp,
     },
@@ -39,7 +39,10 @@ fn query(buffer: &mut [usize], size: &mut u32) -> u32 {
     unsafe {
         GetAdaptersAddresses(
             u32::from(AF_INET),
-            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+            GAA_FLAG_INCLUDE_GATEWAYS
+                | GAA_FLAG_SKIP_ANYCAST
+                | GAA_FLAG_SKIP_MULTICAST
+                | GAA_FLAG_SKIP_DNS_SERVER,
             ptr::null(),
             head,
             size,
@@ -76,9 +79,10 @@ fn append_addresses(links: &mut Vec<Link>, buffer: &[usize], adapter: &IP_ADAPTE
             break;
         };
         unicast = entry.Next;
-        if let Some(link) = ipv4_link(buffer, entry, mac)
+        if let Some(mut link) = ipv4_link(buffer, entry, mac)
             && !links.iter().any(|observed: &Link| observed.ip == link.ip)
         {
+            link.has_gateway = !adapter.FirstGatewayAddress.is_null();
             links.push(link);
             if links.len() >= 32 {
                 break;

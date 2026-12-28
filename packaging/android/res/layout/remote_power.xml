@@ -1,0 +1,4 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <Button style="@style/Action" android:background="@drawable/input" android:textColor="@color/text" android:id="@+id/sleep" android:text="@string/pc_sleep"/>
+    <Button style="@style/Action" android:background="@drawable/input" android:textColor="@color/error" android:layout_marginTop="10dp" android:id="@+id/shutdown" android:text="@string/pc_shutdown"/>
+</merge>

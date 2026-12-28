@@ -1,0 +1,7 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <TextView style="@style/Label.Note" android:text="@string/power_warning"/>
+    <LinearLayout style="@style/Row" android:layout_marginTop="16dp">
+        <Button style="@style/Action.Mode" android:id="@+id/cancel" android:text="@string/cancel" />
+        <Button style="@style/Action" android:id="@+id/apply" android:layout_width="wrap_content"/>
+    </LinearLayout>
+</merge>
