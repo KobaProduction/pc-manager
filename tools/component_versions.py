@@ -144,6 +144,9 @@ def version_at_head(source, product, exclude=None):
 
 
 def release_tag(product, channel, version):
+    if product == "ha":
+        # Numeric tags are HACS versions and cannot become desktop v* baselines.
+        return version + ("b0" if channel == "nightly" else "")
     if channel == "nightly":
         return f"{product}-nightly-{version}"
     return PREFIX[product] + version

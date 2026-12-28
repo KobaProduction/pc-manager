@@ -19,6 +19,14 @@ $Channel = $Channel.ToLowerInvariant()
 if (!$Abi.Count -or @($Abi | Sort-Object -Unique).Count -ne $Abi.Count) {
     throw 'Specify at least one ABI, without duplicates.'
 }
+if (!$JavaHome -or !$SdkRoot) { throw 'Set JAVA_HOME to JDK 17+ and ANDROID_HOME to the Android SDK.' }
+$JavaHome = (Resolve-Path -LiteralPath $JavaHome).Path
+$compiler = Join-Path $JavaHome 'bin/javac.exe'
+$versionText = (& $compiler -version 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -or $versionText -notmatch '(?m)^javac (\d+)' -or [int]$Matches[1] -lt 17) {
+    throw "Android packaging requires JDK 17 or newer. JAVA_HOME selected $versionText"
+}
+Write-Host "Android compiler: $versionText"
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'dist' }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory, $PWD.Path)
@@ -110,7 +118,7 @@ try {
     $pushed = $true
     $cmake=Get-Item 'C:/Program Files*/Microsoft Visual Studio/*/*/Common7/IDE/CommonExtensions/Microsoft/CMake' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmake){$env:PATH="$($cmake.FullName)/CMake/bin;$($cmake.FullName)/Ninja;$env:PATH"}
-    $env:PATH="$ndk;$env:PATH"
+    $env:PATH="$JavaHome/bin;$ndk;$env:PATH"
     $env:CARGO_TARGET_DIR="$root/target"
     $id=(python tools/git-version.py --source . --component android --channel $Channel | ConvertFrom-Json).identity
     if (!$id.version) {throw 'Cannot determine Git version'}
@@ -144,7 +152,7 @@ try {
     [void][IO.Directory]::CreateDirectory($classes)
     $sources=@(Get-ChildItem "$root/packaging/android/java" -Recurse -Filter '*.java' -File | ForEach-Object FullName)
     $sources+=@(Get-ChildItem -LiteralPath $generated -Recurse -Filter 'R.java' -File | ForEach-Object FullName)
-    Invoke-AndroidTool "$JavaHome/bin/javac.exe" (@('--release','17','-encoding','UTF-8','-classpath',$platform,'-d',$classes)+$sources)
+    Invoke-AndroidTool $compiler (@('--release','17','-encoding','UTF-8','-classpath',$platform,'-d',$classes)+$sources)
     [IO.Compression.ZipFile]::CreateFromDirectory($classes,"$work/client.jar")
     Invoke-AndroidTool "$JavaHome/bin/java.exe" @('-cp',"$tools/lib/d8.jar",'com.android.tools.r8.D8','--min-api','28','--lib',$platform,'--output',$work,"$work/client.jar")
     Set-Location $work

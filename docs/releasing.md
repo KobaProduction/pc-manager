@@ -7,7 +7,7 @@ The source repository contains the desktop, Android and Home Assistant products.
 | --- | --- | --- |
 | Desktop | `desktop-nightly-X.Y.Z`, Windows installer and Linux DEB/RPM | `vX.Y.Z` |
 | Android | `android-nightly-X.Y.Z`, signed universal APK | `android-vX.Y.Z` |
-| Home Assistant | `vX.Y.Zb0` in the HACS repository | `ha-vX.Y.Z` in source, `vX.Y.Z` in HACS |
+| Home Assistant | `X.Y.Zb0` with `pc_manager.zip` | `ha-vX.Y.Z` promotes HACS release `X.Y.Z` |
 
 Nightly releases are GitHub prereleases. Only stable desktop releases update the
 main repository's Latest pointer. Android and desktop builds use their own tags
@@ -75,6 +75,10 @@ target-device evidence. Never label a local-only verification as a successful CI
 
 ## Android signing
 
+Both Android jobs use Windows 2025, Temurin JDK 17, Android SDK 35,
+Build Tools 35.0.1 and NDK 27.2.12479018. The builder checks javac before
+compiling native libraries. Local builds accept JDK 17 or newer.
+
 Use the [signing guide](android-remote.ru.md) to create or connect a keystore.
 Create two GitHub Actions environments with selected deployment branches and tags.
 Allow only the branch `main` in `nightly` and only tags `android-v*` in `stable`.
@@ -89,15 +93,17 @@ inputs fail that product's publication. Disposable test keys never ship.
 
 ## HACS distribution
 
-HACS uses the [latest release tag of the repository](https://www.hacs.xyz/docs/publish/start/)
-for the remote version. Use a dedicated distribution repository to keep other
-products out of its feed. Initialize it with a main branch and set the source
-repository variable `PC_MANAGER_HACS_REPOSITORY` to its owner/name. Configure
-`PC_MANAGER_HACS_TOKEN` as a secret with contents write access restricted to that
-distribution repository. Its main branch is generated from this workspace.
-Do not place unrelated content in its integration directory.
+Add `https://github.com/KobaProduction/pc-manager` as a custom Integration in HACS.
+The workflow uses the built-in GitHub Actions token with repository contents write
+access in the publishing job only. The numeric integration release tags above
+are distinct from the stable desktop and Android tags. The ZIP is built from
+committed files, stamped with its own version and verified against the source
+commit before publication. Select a beta release to install a Nightly.
 
-The HA build stamps a copy of the manifest, makes `pc_manager.zip` and prepares
-the distribution tree. CI publishes these after tests. The source manifest
-stays unchanged. Missing destination settings stop publication. HACS users
-must select the distribution repository once after migration.
+HACS [discovers releases at repository level](https://www.hacs.xyz/docs/publish/start/#versions).
+It may display a client tag. Every new client release therefore includes the
+same fixed filename specified by `hacs.json`. Stable clients carry the last
+stable integration baseline. Nightly clients carry the integration from their
+commit with its independent version. A client-only change does not increment
+the integration version. Choose the numeric integration tag in HACS to pin
+a specific integration release.

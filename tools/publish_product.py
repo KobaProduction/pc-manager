@@ -1,4 +1,4 @@
-"""Validate and publish a single immutable desktop or Android release from CI."""
+"""Validate and publish a single immutable PC Manager release from CI."""
 import hashlib
 import json
 import os
@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from component_versions import release_tag
+from package_ha import package, verify_package
 
 
 def validate(directory, product, channel, commit, tag):
@@ -37,16 +38,25 @@ def publish(product):
     commit = os.environ["GITHUB_SHA"]
     channel = os.environ["PC_MANAGER_CHANNEL"]
     tag = os.environ["PRODUCT_TAG"]
-    assets = validate(Path("packages"), product, channel, commit, tag)
+    directory = Path("packages")
+    if product == "ha":
+        assets = [verify_package(Path.cwd(), directory, channel, tag, commit)]
+    else:
+        assets = validate(directory, product, channel, commit, tag)
+        # HACS can choose any repository release. Always provide its fixed ZIP asset.
+        assets.append(package(Path.cwd(), directory, channel, companion=True))
     checksums = Path("packages/SHA256SUMS.txt")
     with checksums.open("w", encoding="utf-8") as file:
         for asset in assets:
             with asset.open("rb") as stream:
                 file.write(hashlib.file_digest(stream, "sha256").hexdigest() + "  " + asset.name + "\n")
-    options = ["--verify-tag"] if channel == "stable" else ["--prerelease", "--latest=false"]
-    if channel == "stable":
-        options.append("--latest" if product == "desktop" else "--latest=false")
-    title = f"Koba PC Manager · {product.title()} · {channel.title()} {tag.rsplit('-', 1)[-1]}"
+    options = ["--latest" if channel == "stable" and product == "desktop" else "--latest=false"]
+    if channel == "nightly":
+        options.append("--prerelease")
+    elif product != "ha":
+        options.append("--verify-tag")
+    name = "Home Assistant" if product == "ha" else product.title()
+    title = f"Koba PC Manager · {name} · {channel.title()} {tag.rsplit('-', 1)[-1]}"
     subprocess.run(["gh", "release", "create", tag, *assets, checksums, *options, "--target", commit,
                     "--title", title, "--notes", f"Source commit: {commit}"], check=True)
 

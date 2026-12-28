@@ -49,7 +49,7 @@
 и отладочным ключом придётся удалить перед первой установкой Stable. Удаление
 приложения стирает его локальные данные.
 
-Нужны Windows, PowerShell 7.4+, JDK с keytool, Android SDK 35, Build Tools
+Нужны Windows, PowerShell 7.4+, JDK 17 или новее с javac и keytool, Android SDK 35, Build Tools
 35.0.1, NDK 27.2.12479018, CMake и Ninja. Задайте ANDROID_HOME и JAVA_HOME.
 Установите Rust 1.95.0 MSVC с целями aarch64-linux-android и x86_64-linux-android.
 

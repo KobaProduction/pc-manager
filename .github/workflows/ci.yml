@@ -150,7 +150,7 @@ jobs:
     if: needs.plan.outputs.android == 'true'
     env:
       PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 45
     defaults:
       run:
@@ -165,12 +165,18 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
+      - &android-java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
       - &android-toolchain
         name: Install Android SDK and Rust targets
         run: |
           rustup toolchain install 1.95.0-x86_64-pc-windows-msvc --profile minimal --target aarch64-linux-android,x86_64-linux-android
           if ($LASTEXITCODE) { throw 'Rust installation failed' }
-          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'platforms;android-35' 'build-tools;35.0.1' 'ndk;27.2.12479018'
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" --sdk_root="$env:ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.1' 'ndk;27.2.12479018'
+          if ($LASTEXITCODE) { throw 'Android SDK installation failed' }
       - name: Validate Android clients and both signing channels with disposable keys
         run: |
           cargo +1.95.0-x86_64-pc-windows-msvc test --locked -p pc-manager-android -p phone-protocol --lib
@@ -181,7 +187,7 @@ jobs:
     needs: [plan, android]
     if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.android == 'true'
     environment: ${{ needs.plan.outputs.channel }}
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 45
     env:
       PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
@@ -189,6 +195,7 @@ jobs:
     steps:
       - *android-checkout
       - *android-python
+      - *android-java
       - *android-toolchain
       - name: Sign selected channel
         env:
@@ -257,59 +264,27 @@ jobs:
           if-no-files-found: error
 
   publish-ha:
-    concurrency:
-      group: pc-manager-hacs-distribution
-      queue: max
     needs: [plan, ha]
-    if: needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.ha == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     env:
       PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
-      MIRROR: ${{ vars.PC_MANAGER_HACS_REPOSITORY }}
+      PRODUCT_TAG: ${{ needs.plan.outputs.ha_tag }}
     steps:
-      - name: Require a separate HACS distribution repository
-        run: |
-          [[ "$MIRROR" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ && "${MIRROR,,}" != "${GITHUB_REPOSITORY,,}" ]] || {
-            echo "::error::Set PC_MANAGER_HACS_REPOSITORY to a separate HACS repository"; exit 1;
-          }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ha-packages
-          path: package
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ vars.PC_MANAGER_HACS_REPOSITORY }}
-          token: ${{ secrets.PC_MANAGER_HACS_TOKEN }}
-          path: mirror
-          ref: main
-          fetch-depth: 0
-      - name: Publish only the Home Assistant integration
+          path: packages
+      - name: Publish verified Home Assistant archive
         env:
-          GH_TOKEN: ${{ secrets.PC_MANAGER_HACS_TOKEN }}
-          SOURCE_TAG: ${{ needs.plan.outputs.ha_tag }}
-        run: |
-          set -euo pipefail
-          version=$(jq -er .version package/repository/custom_components/pc_manager/manifest.json)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(b0)?$ ]]
-          flags=(--latest)
-          if [[ "$PC_MANAGER_CHANNEL" == nightly ]]; then
-            [[ "$SOURCE_TAG" == "ha-nightly-${version%b0}" && "$version" == *b0 ]]
-            flags=(--prerelease --latest=false)
-          else
-            [[ "$SOURCE_TAG" == "ha-v$version" && "$version" != *b0 ]]
-          fi
-          cmp <(unzip -p package/pc_manager.zip manifest.json) package/repository/custom_components/pc_manager/manifest.json
-          cd mirror
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git rm -r --ignore-unmatch -- custom_components/pc_manager
-          mkdir -p custom_components
-          cp -R ../package/repository/custom_components/pc_manager custom_components/
-          cp ../package/repository/{README.md,LICENSE,hacs.json} .
-          git add -- custom_components/pc_manager README.md LICENSE hacs.json
-          if ! git diff --cached --quiet; then
-            git commit -m "$SOURCE_TAG from $GITHUB_SHA"
-            git push origin HEAD:main
-          fi
-          gh release create "v$version" ../package/pc_manager.zip --repo "$MIRROR" --target "$(git rev-parse HEAD)" \
-            --title "PC Manager $version" --notes "Source $GITHUB_REPOSITORY@$GITHUB_SHA" "${flags[@]}"
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_product.py ha

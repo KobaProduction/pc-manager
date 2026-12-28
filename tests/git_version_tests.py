@@ -160,25 +160,48 @@ class GitVersionTests(unittest.TestCase):
         self.assertEqual(changed_between(self.source, "HEAD^"), {"android"})
         self.assertEqual(self.versions(), ["1.2.3", "1.2.5", "1.2.3"])
 
-    def test_ha_package_channel_and_layout(self):
-        from package_ha import package
-        self.commit_files("tools/component_versions.py", "docs/remote-control.md", "LICENSE",
-                          "custom_components/pc_manager/__init__.py",
+    def commit_integration(self):
+        self.commit_files("tools/component_versions.py", "custom_components/pc_manager/__init__.py",
                           "custom_components/pc_manager/__pycache__/cached.pyc")
         manifest = self.source / "custom_components/pc_manager/manifest.json"
-        manifest.write_text('{"version":"1.0.0"}')
-        (self.source / "hacs.json").write_text('{}')
+        manifest.write_text('{"domain":"pc_manager","version":"1.0.0"}')
+        (self.source / "hacs.json").write_text('{"zip_release":true,"filename":"pc_manager.zip"}')
         self.commit_files()
         self.git("tag", "ha-v1.2.5")
+        return manifest
+
+    def test_ha_package_channel_and_layout(self):
+        from package_ha import package, verify_package
+        manifest = self.commit_integration()
+        sha = self.git("rev-parse", "HEAD")
         for channel, expected in (("nightly", "1.2.5b0"), ("stable", "1.2.5")):
             output = self.source / channel
-            package(self.source, output, channel)
-            config = json.loads((output / "repository/hacs.json").read_text())
-            self.assertTrue(config["zip_release"])
+            path = package(self.source, output, channel)
+            self.assertEqual(path, verify_package(self.source, output, channel, expected, sha))
+            config = json.loads((self.source / "hacs.json").read_text())
             with zipfile.ZipFile(output / config["filename"]) as archive:
                 self.assertEqual(set(archive.namelist()), {"manifest.json", "__init__.py"})
                 self.assertEqual(json.loads(archive.read("manifest.json"))["version"], expected)
             self.assertEqual(json.loads(manifest.read_text())["version"], "1.0.0")
+            for tag, commit in ((expected, "0"*40), ("9.9.9", sha)):
+                with self.assertRaises(ValueError):
+                    verify_package(self.source, output, channel, tag, commit)
+            path.write_bytes(b"corrupt")
+            with self.assertRaises(ValueError):
+                verify_package(self.source, output, channel, expected, sha)
+
+    def test_ha_companion_tracks_channel_without_promoting_nightly_to_stable(self):
+        from package_ha import package
+        self.commit_integration()
+        self.commit_files("custom_components/pc_manager/new_feature.py")
+        self.git("tag", "1.2.6b0")
+        self.commit_files("src/processes/android/main.rs")
+        self.assertEqual(self.versions(), ["1.2.3", "1.2.4", "1.2.6"])
+        for channel, expected in (("nightly", "1.2.6b0"), ("stable", "1.2.5")):
+            path = package(self.source, self.source / channel, channel, companion=True)
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual("new_feature.py" in archive.namelist(), channel == "nightly")
+                self.assertEqual(json.loads(archive.read("manifest.json"))["version"], expected)
 
     def test_only_verified_assets_can_be_released(self):
         from publish_product import validate

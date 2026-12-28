@@ -1,36 +1,74 @@
-"""Build the HACS distribution tree and installable ZIP without editing the checkout."""
+"""Produce the fixed HACS asset from committed files in the product repository."""
+from io import BytesIO
 import json
 import os
-from pathlib import Path
-import shutil
+from pathlib import Path, PurePosixPath
+import re
 import zipfile
 
-from component_versions import release_tag, version_at_head
+from component_versions import git, release_tag, version_at_head
+
+COMPONENT = "custom_components/pc_manager"
+ASSET = "pc_manager.zip"
 
 
-def package(source, output, channel):
+def component_files(source, ref, version):
+    raw = git(source, "archive", "--format=zip", f"{ref}:{COMPONENT}", binary=True)
+    with zipfile.ZipFile(BytesIO(raw)) as archive:
+        files = {path: archive.read(path) for path in archive.namelist()
+                 if not path.endswith(("/", ".pyc")) and "__pycache__" not in PurePosixPath(path).parts}
+    manifest = json.loads(files["manifest.json"])
+    if manifest["domain"] != "pc_manager" or "__init__.py" not in files:
+        raise ValueError("Invalid PC Manager integration")
+    manifest["version"] = version
+    files["manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
+    return files
+
+
+def archive_bytes(source, channel, *, companion=False):
     if channel not in {"nightly", "stable"}:
         raise ValueError("Invalid channel")
-    _, _, version = version_at_head(source, "ha")
-    published = version + ("b0" if channel == "nightly" else "")
-    target = output / "repository"
-    component = target / "custom_components" / "pc_manager"
-    shutil.copytree(source / "custom_components" / "pc_manager", component,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    manifest = component / "manifest.json"
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    data["version"] = published
-    manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    config = json.loads((source / "hacs.json").read_text(encoding="utf-8"))
-    config.update(zip_release=True, filename="pc_manager.zip")
-    (target / "hacs.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    shutil.copyfile(source / "LICENSE", target / "LICENSE")
-    shutil.copyfile(source / "docs/remote-control.md", target / "README.md")
-    with zipfile.ZipFile(output / "pc_manager.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(component.rglob("*")):
-            if path.is_file():
-                archive.write(path, path.relative_to(component).as_posix())
-    print(f"{release_tag('ha', channel, version)} -> HACS v{published}")
+    config = json.loads(git(source, "show", "HEAD:hacs.json"))
+    if config.get("zip_release") is not True or config.get("filename") != ASSET:
+        raise ValueError("hacs.json must select pc_manager.zip")
+    base, distance, version = version_at_head(source, "ha")
+    ref = "HEAD"
+    if companion and (channel == "stable" or not distance):
+        # A stable app release cannot promote unpublished integration changes.
+        ref = base
+        version = re.fullmatch(r"(?:ha-)?v(\d+\.\d+\.\d+)(?:-alpha\.\d+)?", base)[1]
+    else:
+        version = release_tag("ha", channel, version)
+    files = component_files(source, ref, version)
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for path, data in sorted(files.items()):
+            # Fixed metadata makes the downloaded Actions artifact verifiable byte for byte.
+            info = zipfile.ZipInfo(path)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+    return version, output.getvalue()
+
+
+def package(source, output, channel, *, companion=False):
+    version, payload = archive_bytes(source, channel, companion=companion)
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / ASSET
+    path.write_bytes(payload)
+    print(f"HACS {version} -> {path}")
+    return path
+
+
+def verify_package(source, directory, channel, tag, commit):
+    version, payload = archive_bytes(source, channel)
+    path = directory / ASSET
+    if (version != tag or git(source, "rev-parse", "HEAD") != commit
+            or path.read_bytes() != payload):
+        raise ValueError("HACS archive, tag or source commit mismatch")
+    if channel == "stable" and git(source, "rev-parse", f"ha-v{version}^{{commit}}") != commit:
+        raise ValueError("Missing matching Home Assistant promotion tag")
+    return path
 
 
 if __name__ == "__main__":
