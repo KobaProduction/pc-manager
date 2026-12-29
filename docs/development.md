@@ -82,5 +82,5 @@ launch and removal with retained data.
 
 For Android packaging use `./tools/build-android.ps1 -Channel Nightly` or
 `-Channel Stable` on Windows after configuring the chosen signing profile.
-`./tests/android_signing.ps1` checks both channels with disposable keys.
+`./tests/android_signing.ps1 -Channel Nightly` (or `Stable`) checks one universal APK with disposable keys and rejects the other channel. To reuse an aligned APK, pass `-UnsignedApk <file> -ReleaseTag <tag>`.
 See the [Android setup and signing guide](android-remote.ru.md).

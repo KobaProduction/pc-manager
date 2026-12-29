@@ -75,9 +75,18 @@ target-device evidence. Never label a local-only verification as a successful CI
 
 ## Android signing
 
-Both Android jobs use Windows 2025, Temurin JDK 17, Android SDK 35,
-Build Tools 35.0.1 and NDK 27.2.12479018. The builder checks javac before
-compiling native libraries. Local builds accept JDK 17 or newer.
+The Android builder uses Windows 2025, Temurin JDK 17, Android SDK 35,
+Build Tools 35.0.1 and NDK 27.2.12479018. It caches Cargo dependencies and
+compiled targets, builds each ABI once, then packages one aligned universal APK.
+Signing tests use a disposable copy. Local builds accept JDK 17 or newer and
+require a signing identity unless explicitly run with `-Unsigned -OutputDirectory <dir>`.
+
+For publication, Actions retains `android-unsigned` for seven days. The signing
+runner needs only JDK 17 and Build Tools 35.0.1. It checks the SHA-256 from the
+build job, package name, version, native libraries and alignment before using
+the channel key. Only the verified signed APK and its identity reach publication.
+If signing or publishing fails, use **Re-run failed jobs** on the same run to
+reuse the successful steps while their artifacts remain available.
 
 Use the [signing guide](android-remote.ru.md) to create or connect a keystore.
 Create two GitHub Actions environments with selected deployment branches and tags.

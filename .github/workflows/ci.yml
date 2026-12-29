@@ -148,7 +148,13 @@ jobs:
   android:
     needs: plan
     if: needs.plan.outputs.android == 'true'
+    outputs:
+      apk_sha256: ${{ steps.package.outputs.apk_sha256 }}
     env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: 1.95.0-x86_64-pc-windows-msvc
+      PRODUCT_TAG: ${{ needs.plan.outputs.android_tag }}
       PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
     runs-on: windows-2025
     timeout-minutes: 45
@@ -156,13 +162,11 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - &android-checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
           persist-credentials: false
-      - &android-python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
       - &android-java
@@ -170,39 +174,79 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - &android-toolchain
-        name: Install Android SDK and Rust targets
+      - name: Install Android SDK and Rust targets
         run: |
           rustup toolchain install 1.95.0-x86_64-pc-windows-msvc --profile minimal --target aarch64-linux-android,x86_64-linux-android
           if ($LASTEXITCODE) { throw 'Rust installation failed' }
           & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" --sdk_root="$env:ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.1' 'ndk;27.2.12479018'
           if ($LASTEXITCODE) { throw 'Android SDK installation failed' }
+      - name: Restore Rust dependencies and compiled Android targets
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: android-windows-ndk-27.2.12479018
+          cache-bin: false
+          cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test Android NFC pairing and Type 5 reads
         run: |
           javac --release 17 -d "$env:RUNNER_TEMP/nfc-tests" packaging/android/java/PairingTag.java packaging/android/java/Type5Ndef.java tests/AndroidNfcTest.java
           if ($LASTEXITCODE) { throw 'NFC test compilation failed' }
           java -cp "$env:RUNNER_TEMP/nfc-tests" com.kobaproduction.remote.AndroidNfcTest
           if ($LASTEXITCODE) { throw 'NFC tests failed' }
-      - name: Validate Android clients and both signing channels with disposable keys
+      - name: Test Android client and phone protocol
         run: |
           cargo +1.95.0-x86_64-pc-windows-msvc test --locked -p pc-manager-android -p phone-protocol --lib
           if ($LASTEXITCODE) { throw 'Android tests failed' }
-          ./tests/android_signing.ps1
+      - name: Build universal APK once
+        id: package
+        run: |
+          $stage = "$env:RUNNER_TEMP/android-input"
+          ./tools/build-android.ps1 -Unsigned -OutputDirectory $stage -Channel $env:PC_MANAGER_CHANNEL
+          $digest = (Get-FileHash -LiteralPath "$stage/unsigned.apk" -Algorithm SHA256).Hash
+          "apk_sha256=$digest" >> $env:GITHUB_OUTPUT
+      - name: Test signing on a disposable copy
+        run: ./tests/android_signing.ps1 -UnsignedApk "$env:RUNNER_TEMP/android-input/unsigned.apk" -Channel $env:PC_MANAGER_CHANNEL -ReleaseTag $env:PRODUCT_TAG
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/android-input/unsigned.apk
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
 
   sign-android:
     needs: [plan, android]
     if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.android == 'true'
     environment: ${{ needs.plan.outputs.channel }}
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 15
     env:
+      PRODUCT_TAG: ${{ needs.plan.outputs.android_tag }}
+      EXPECTED_APK_SHA256: ${{ needs.android.outputs.apk_sha256 }}
       PC_MANAGER_CHANNEL: ${{ needs.plan.outputs.channel }}
       SIGNING_PREFIX: ${{ needs.plan.outputs.channel == 'nightly' && 'PC_MANAGER_ANDROID_NIGHTLY_' || 'PC_MANAGER_ANDROID_STABLE_' }}
     steps:
-      - *android-checkout
-      - *android-python
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/sign-android-ci.ps1
+            packaging/android/signing.ps1
+          sparse-checkout-cone-mode: false
       - *android-java
-      - *android-toolchain
+      - name: Prepare APK signing tools
+        shell: pwsh
+        run: |
+          if (!(Test-Path "$env:ANDROID_HOME/build-tools/35.0.1/lib/apksigner.jar")) {
+            & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" --sdk_root="$env:ANDROID_HOME" 'build-tools;35.0.1'
+            if ($LASTEXITCODE) { throw 'Android Build Tools installation failed' }
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/android-input
       - name: Sign selected channel
         env:
           SIGNING_KEY: ${{ secrets[format('{0}SIGNING_KEY', env.SIGNING_PREFIX)] }}
@@ -210,10 +254,12 @@ jobs:
           KEY_PASSWORD: ${{ secrets[format('{0}KEY_PASSWORD', env.SIGNING_PREFIX)] }}
           KEY_ALIAS: ${{ vars[format('{0}KEY_ALIAS', env.SIGNING_PREFIX)] }}
           CERT_SHA256: ${{ vars[format('{0}CERT_SHA256', env.SIGNING_PREFIX)] }}
-        run: ./tools/sign-android-ci.ps1
+        run: ./tools/sign-android-ci.ps1 -UnsignedApk "$env:RUNNER_TEMP/android-input/unsigned.apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: android-packages-universal
+          overwrite: true
+          compression-level: 0
           path: |
             dist/*.apk
             dist/*.apk.identity.json

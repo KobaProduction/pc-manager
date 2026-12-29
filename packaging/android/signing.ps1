@@ -97,3 +97,62 @@ function Read-AndroidSigningProfile([string]$Path, [string]$Channel) {
         KeyPassword=[Net.NetworkCredential]::new('', $key).Password
     }
 }
+
+function Get-AndroidPackageName([string]$Channel) {
+    if ($Channel -eq 'nightly') { return 'com.kobaproduction.pcmanager.nightly' }
+    if ($Channel -eq 'stable') { return 'com.kobaproduction.pcmanager' }
+    throw 'Invalid Android channel.'
+}
+
+function Get-AndroidVersionCode([version]$Version) {
+    $Version.Major * 1000000 + $Version.Minor * 10000 + $Version.Build
+}
+
+function Assert-AndroidInput {
+    param([string]$Tools, [string]$Apk, [string]$Digest, [string]$Channel, [string]$Version, [string[]]$Abi)
+    if ($Digest -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $Apk -Algorithm SHA256).Hash -ne $Digest) {
+        throw 'Unexpected unsigned APK digest.'
+    }
+    $package = Get-AndroidPackageName $Channel
+    $code = Get-AndroidVersionCode $Version
+    $manifest = & "$Tools/aapt.exe" dump badging $Apk
+    $expected = "package: name='$package' versionCode='$code' versionName='$Version'"
+    if ($LASTEXITCODE -or !$manifest -or !$manifest[0].StartsWith($expected, [StringComparison]::Ordinal)) {
+        throw 'Android package or version does not match the release plan.'
+    }
+    $files = & "$Tools/aapt.exe" list $Apk
+    $libraries = @($files -cmatch '^lib/[^/]+/.+')
+    $wanted = @($Abi | ForEach-Object { "lib/$_/libpc_manager_android.so" })
+    if ($LASTEXITCODE -or $files -cnotcontains 'classes.dex' -or !$libraries.Count -or
+        (Compare-Object $wanted $libraries -CaseSensitive)) {
+        throw 'Missing Android code or incorrect ABI set.'
+    }
+    & "$Tools/zipalign.exe" -c -P 16 4 $Apk
+    if ($LASTEXITCODE) { throw 'Unsigned APK alignment check failed.' }
+}
+
+function Complete-AndroidPackage {
+    param([string]$JavaHome, [string]$Tools, [string]$Aligned, [string]$OutputDirectory,
+          [hashtable]$Signing, $Id, [string[]]$Abi)
+    $Channel = $Id.channel
+    $package = Get-AndroidPackageName $Channel
+    [void][IO.Directory]::CreateDirectory($OutputDirectory)
+    $architecture = if ($Abi.Count -eq 1) { "-$($Abi[0])" } else { '' }
+    $output="$OutputDirectory/PCManager-$Channel-$($id.version)$architecture$($id.packageSuffix).apk"
+    Write-VerifiedAndroidPackage $JavaHome $tools $Aligned $output $signing
+    $identity = [ordered]@{
+        version=$id.version
+        build=$id.build
+        commit=$id.commit
+        dirty=$id.dirty
+        channel=$Channel
+        releaseTag=$id.releaseTag
+        component='android'
+        androidPackage=$package
+        abi=$Abi
+        certificateSha256=$signing.Certificate
+        artifactSha256=(Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
+    }
+    $identity | ConvertTo-Json | Set-Content -LiteralPath "$output.identity.json" -Encoding utf8NoBOM
+    Write-Output $output
+}

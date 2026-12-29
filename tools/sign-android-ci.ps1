@@ -1,25 +1,41 @@
 #Requires -Version 7.4
-param([string]$OutputDirectory)
+param(
+    [Parameter(Mandatory)][string]$UnsignedApk,
+    [string]$OutputDirectory = "$PSScriptRoot/../dist"
+)
 $ErrorActionPreference = 'Stop'
-if (!$env:GITHUB_ACTIONS -or $env:PC_MANAGER_CHANNEL -notin @('stable','nightly')) {
-    throw 'Select an Android channel in the CI plan.'
+. "$PSScriptRoot/../packaging/android/signing.ps1"
+$channel = $env:PC_MANAGER_CHANNEL
+if ($env:GITHUB_ACTIONS -ne 'true' -or $channel -cnotin @('stable','nightly') -or
+    $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') {
+    throw 'Select an Android channel and commit in the CI plan.'
+}
+$prefix = if ($channel -eq 'nightly') { 'android-nightly-' } else { 'android-v' }
+if ($env:PRODUCT_TAG -cnotmatch "^$prefix(\d+\.\d+\.\d+)$") { throw 'Incorrect Android release tag.' }
+$id = @{
+    version=$Matches[1]; build="g$env:GITHUB_SHA"; commit=$env:GITHUB_SHA; dirty=$false
+    channel=$channel; releaseTag=$env:PRODUCT_TAG; packageSuffix=''
 }
 if (!$env:SIGNING_KEY -or !$env:STORE_PASSWORD -or !$env:CERT_SHA256) {
     throw 'The Android channel signing key, password and certificate fingerprint are required.'
 }
-$channel = $env:PC_MANAGER_CHANNEL
-$prefix = 'PC_MANAGER_ANDROID_' + $channel.ToUpperInvariant() + '_'
-$aliasName = if ($env:KEY_ALIAS) { $env:KEY_ALIAS } else { "pc-manager-$channel" }
+$tools = "$env:ANDROID_HOME/build-tools/35.0.1"
+$abi = @('arm64-v8a','x86_64')
 $store = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).keystore"
+$key = $env:SIGNING_KEY
+$parameters = @{
+    Store=$store
+    KeyAlias=$(if ($env:KEY_ALIAS) { $env:KEY_ALIAS } else { "pc-manager-$channel" })
+    Fingerprint=$env:CERT_SHA256
+    StorePassword=$env:STORE_PASSWORD
+    KeyPassword=$env:KEY_PASSWORD
+}
+$env:SIGNING_KEY = $env:STORE_PASSWORD = $env:KEY_PASSWORD = $null
 try {
-    [IO.File]::WriteAllBytes($store,[Convert]::FromBase64String($env:SIGNING_KEY))
-    $env:SIGNING_KEY = $null
-    [Environment]::SetEnvironmentVariable($prefix+'STORE_PASSWORD',$env:STORE_PASSWORD)
-    [Environment]::SetEnvironmentVariable($prefix+'KEY_PASSWORD',$env:KEY_PASSWORD)
-    $env:STORE_PASSWORD = $env:KEY_PASSWORD = $null
-    & "$PSScriptRoot/build-android.ps1" -Channel $channel -OutputDirectory $OutputDirectory -SigningKeyStore $store -SigningKeyAlias $aliasName -SigningCertSha256 $env:CERT_SHA256
+    Assert-AndroidInput $tools $UnsignedApk $env:EXPECTED_APK_SHA256 $channel $id.version $abi
+    [IO.File]::WriteAllBytes($store,[Convert]::FromBase64String($key))
+    $signer = Resolve-AndroidSigner -JavaHome $env:JAVA_HOME @parameters
+    Complete-AndroidPackage $env:JAVA_HOME $tools $UnsignedApk $OutputDirectory $signer $id $abi
 } finally {
-    [Environment]::SetEnvironmentVariable($prefix+'STORE_PASSWORD',$null)
-    [Environment]::SetEnvironmentVariable($prefix+'KEY_PASSWORD',$null)
     if (Test-Path -LiteralPath $store) { Remove-Item -LiteralPath $store -Force }
 }

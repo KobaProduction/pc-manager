@@ -4,6 +4,7 @@
 param(
     [ValidateSet('Stable','Nightly')][string]$Channel = 'Nightly',
     [string]$OutputDirectory,
+    [switch]$Unsigned,
     [string]$SigningProfile,
     [string]$SigningKeyStore,
     [string]$SigningKeyAlias,
@@ -16,6 +17,9 @@ param(
 )
 $ErrorActionPreference='Stop'
 $Channel = $Channel.ToLowerInvariant()
+if ($Unsigned -and (!$OutputDirectory -or $SigningProfile -or $SigningKeyStore -or $SigningKeyAlias -or $SigningCertSha256)) {
+    throw 'Unsigned packaging requires a separate output directory and no signing arguments.'
+}
 if (!$Abi.Count -or @($Abi | Sort-Object -Unique).Count -ne $Abi.Count) {
     throw 'Specify at least one ABI, without duplicates.'
 }
@@ -76,7 +80,7 @@ function Build-NativeLibrary([string]$Target, [string]$Folder) {
         foreach($key in $previous.Keys){[Environment]::SetEnvironmentVariable($key,$previous[$key])}
     }
 }
-$work=Join-Path $root "target/android-apk/$([guid]::NewGuid().ToString('N'))"
+$work = [IO.Directory]::CreateTempSubdirectory('pc-manager-apk-').FullName
 $originalPath=$env:PATH
 $originalTarget=$env:CARGO_TARGET_DIR
 $pushed = $false
@@ -90,30 +94,32 @@ foreach ($variant in 'NIGHTLY','STABLE') {
 }
 try {
     foreach ($key in $private.Keys) { [Environment]::SetEnvironmentVariable($key, $null) }
-    if (!$SigningProfile) { $SigningProfile = [Environment]::GetEnvironmentVariable($prefix+'SIGNING_PROFILE') }
-    if (!$SigningKeyStore) { $SigningKeyStore = [Environment]::GetEnvironmentVariable($prefix+'KEYSTORE') }
-    if (!$SigningKeyAlias) { $SigningKeyAlias = [Environment]::GetEnvironmentVariable($prefix+'KEY_ALIAS') }
-    if (!$SigningCertSha256) { $SigningCertSha256 = [Environment]::GetEnvironmentVariable($prefix+'CERT_SHA256') }
-    $storePassword = $private[$prefix+'STORE_PASSWORD']
-    $keyPassword = $private[$prefix+'KEY_PASSWORD']
-    $explicit = $SigningKeyStore -or $SigningKeyAlias -or $SigningCertSha256 -or $storePassword -or $keyPassword
-    if (!$SigningProfile -and !$explicit -and !$env:CI) {
-        $local = "$env:LOCALAPPDATA/Koba Production/Signing/PCManager-$Channel.signing.json"
-        if (Test-Path -LiteralPath $local) { $SigningProfile = $local }
-    }
-    if ($SigningProfile) {
-        if ($explicit) { throw 'Choose either a local signing profile or explicit signing parameters.' }
-        $parameters = Read-AndroidSigningProfile $SigningProfile $Channel
-    } else {
-        $parameters = @{
-            Store=$SigningKeyStore
-            KeyAlias=$SigningKeyAlias
-            Fingerprint=$SigningCertSha256
-            StorePassword=$storePassword
-            KeyPassword=$keyPassword
+    if (!$Unsigned) {
+        if (!$SigningProfile) { $SigningProfile = [Environment]::GetEnvironmentVariable($prefix+'SIGNING_PROFILE') }
+        if (!$SigningKeyStore) { $SigningKeyStore = [Environment]::GetEnvironmentVariable($prefix+'KEYSTORE') }
+        if (!$SigningKeyAlias) { $SigningKeyAlias = [Environment]::GetEnvironmentVariable($prefix+'KEY_ALIAS') }
+        if (!$SigningCertSha256) { $SigningCertSha256 = [Environment]::GetEnvironmentVariable($prefix+'CERT_SHA256') }
+        $storePassword = $private[$prefix+'STORE_PASSWORD']
+        $keyPassword = $private[$prefix+'KEY_PASSWORD']
+        $explicit = $SigningKeyStore -or $SigningKeyAlias -or $SigningCertSha256 -or $storePassword -or $keyPassword
+        if (!$SigningProfile -and !$explicit -and !$env:CI) {
+            $local = "$env:LOCALAPPDATA/Koba Production/Signing/PCManager-$Channel.signing.json"
+            if (Test-Path -LiteralPath $local) { $SigningProfile = $local }
         }
+        if ($SigningProfile) {
+            if ($explicit) { throw 'Choose either a local signing profile or explicit signing parameters.' }
+            $parameters = Read-AndroidSigningProfile $SigningProfile $Channel
+        } else {
+            $parameters = @{
+                Store=$SigningKeyStore
+                KeyAlias=$SigningKeyAlias
+                Fingerprint=$SigningCertSha256
+                StorePassword=$storePassword
+                KeyPassword=$keyPassword
+            }
+        }
+        $signing = Resolve-AndroidSigner -JavaHome $JavaHome @parameters
     }
-    $signing = Resolve-AndroidSigner -JavaHome $JavaHome @parameters
     Push-Location $root
     $pushed = $true
     $cmake=Get-Item 'C:/Program Files*/Microsoft Visual Studio/*/*/Common7/IDE/CommonExtensions/Microsoft/CMake' -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -122,21 +128,21 @@ try {
     $env:CARGO_TARGET_DIR="$root/target"
     $id=(python tools/git-version.py --source . --component android --channel $Channel | ConvertFrom-Json).identity
     if (!$id.version) {throw 'Cannot determine Git version'}
-    $version=[version]$id.version
-    $code=$version.Major * 1000000 + $version.Minor * 10000 + $version.Build
+    if ($env:GITHUB_ACTIONS -and ($id.dirty -or $id.commit -cne $env:GITHUB_SHA)) {
+        throw 'Android build must match the clean workflow checkout.'
+    }
+    $code = Get-AndroidVersionCode $id.version
     [IO.Directory]::CreateDirectory("$work/res/drawable-nodpi") | Out-Null
     [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
     Copy-Item -LiteralPath 'packaging/android/icon.png' -Destination "$work/res/drawable-nodpi/pc_manager.png"
     $template=Get-Content 'packaging/android/AndroidManifest.xml' -Raw
-    $package = 'com.kobaproduction.pcmanager'
+    $package = Get-AndroidPackageName $Channel
     $label = 'Koba PC Manager'
-    if ($Channel -eq 'nightly') { $package += '.nightly'; $label += ' Nightly' }
+    if ($Channel -eq 'nightly') { $label += ' Nightly' }
     $manifest = $template.Replace('@PACKAGE@',$package).Replace('@LABEL@',$label)
     [IO.File]::WriteAllText("$work/AndroidManifest.xml",$manifest.Replace('@VERSION_CODE@',"$code").Replace('@VERSION_NAME@',$id.version))
     $targets=@{'arm64-v8a'='aarch64-linux-android'; 'x86_64'='x86_64-linux-android'}
     foreach ($arch in $Abi){Build-NativeLibrary $targets[$arch] $arch}
-    $architecture = if ($Abi.Count -eq 1) { "-$($Abi[0])" } else { '' }
-    $output="$OutputDirectory/PCManager-$Channel-$($id.version)$architecture$($id.packageSuffix).apk"
     $target=$targets[$Abi[0]]
     & cargo +1.95.0-x86_64-pc-windows-msvc metadata --locked --format-version 1 --filter-platform $target |
         Set-Content -LiteralPath "$work/metadata.json" -Encoding utf8NoBOM
@@ -159,25 +165,18 @@ try {
     Invoke-AndroidTool "$tools/aapt.exe" @('add','unsigned.apk','classes.dex')
     foreach ($arch in $Abi){Invoke-AndroidTool "$tools/aapt.exe" @('add','unsigned.apk',"lib/$arch/libpc_manager_android.so")}
     Invoke-AndroidTool "$tools/zipalign.exe" @('-P','16','-f','4','unsigned.apk','aligned.apk')
-    Write-VerifiedAndroidPackage $JavaHome $tools "$work/aligned.apk" $output $signing
-    $identity = [ordered]@{
-        version=$id.version
-        build=$id.build
-        commit=$id.commit
-        dirty=$id.dirty
-        channel=$Channel
-        releaseTag=$id.releaseTag
-        component='android'
-        androidPackage=$package
-        abi=$Abi
-        certificateSha256=$signing.Certificate
-        artifactSha256=(Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
+    if ($Unsigned) {
+        [IO.File]::Copy("$work/aligned.apk", "$OutputDirectory/unsigned.apk", $true)
+    } else {
+        Complete-AndroidPackage $JavaHome $tools "$work/aligned.apk" $OutputDirectory $signing $id $Abi
     }
-    $identity | ConvertTo-Json | Set-Content -LiteralPath "$output.identity.json" -Encoding utf8NoBOM
-    Write-Output $output
 } finally {
     $env:PATH=$originalPath
     $env:CARGO_TARGET_DIR=$originalTarget
     if ($pushed) { Pop-Location }
     foreach ($key in $private.Keys) { [Environment]::SetEnvironmentVariable($key, $private[$key]) }
+    $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
+    if ((Split-Path $work) -eq $temp -and (Split-Path $work -Leaf) -like 'pc-manager-apk-*') {
+        Remove-Item -LiteralPath $work -Recurse -Force
+    }
 }
