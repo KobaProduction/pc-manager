@@ -83,8 +83,8 @@ fn health_label(locale: Locale, health: RuntimeHealth) -> &'static str {
     match health {
         RuntimeHealth::Ready => locale.text("Connected", "Подключено"),
         RuntimeHealth::CoreUnavailable => locale.text(
-            "Koba PC Manager service unavailable",
-            "Служба Koba PC Manager недоступна",
+            "PC Manager service unavailable. Charge limit not monitored.",
+            "Служба PC Manager недоступна. Порог заряда не контролируется.",
         ),
         RuntimeHealth::VersionMismatch => {
             locale.text("Incompatible components", "Несовместимые компоненты")
@@ -207,7 +207,7 @@ mod tests {
         let down = session(RuntimeHealth::CoreUnavailable, issue);
         assert_eq!(
             connection_label(locale, Some(&down)),
-            "Koba PC Manager service unavailable"
+            "PC Manager service unavailable. Charge limit not monitored."
         );
         let denied = session(RuntimeHealth::Ready, issue);
         assert_eq!(

@@ -359,4 +359,34 @@ mod tests {
         assert!(output.shapes.iter().any(|entry| matches!(&entry.shape,egui::Shape::Text(t) if t.galley.text().contains("BIOS доступен только для чтения"))));
         output.drop_without_applying_deltas();
     }
+
+    #[test]
+    fn charge_warning_tracks_actual_current_even_with_a_matching_bios_limit() {
+        let mut state = read_only_snapshot();
+        state.firmware_warning = None;
+        state.telemetry = Observation::Ready(charging_sample());
+        assert_eq!(state.firmware_issue(), None);
+        state.charge_limit = Observation::Ready(ChargeLimit::Protection80);
+        assert_eq!(
+            state.firmware_issue(),
+            Some(FirmwareIssue::ChargingPastLimit)
+        );
+        if let Observation::Ready(battery) = &mut state.telemetry {
+            battery.rate_w = Some(0.0);
+        }
+        assert_eq!(state.firmware_issue(), None);
+    }
+    fn charging_sample() -> domain::BatteryTelemetry {
+        domain::BatteryTelemetry {
+            online: Some(true),
+            charging: Some(true),
+            discharging: Some(false),
+            percent: Some(91),
+            rate_w: Some(20.0),
+            voltage: None,
+            full_wh: None,
+            remaining_wh: None,
+            design_wh: None,
+        }
+    }
 }

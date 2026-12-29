@@ -6,7 +6,7 @@
     <string name="nearby">Устройства рядом</string>
     <string name="refresh">Повторить поиск</string>
     <string name="searching">Ищем компьютеры…</string>
-    <string name="search_info">На компьютере откройте «Телефон» и создайте код или включите доступ по паролю.</string>
+    <string name="search_info">Для первого подключения откройте «Телефон» на компьютере и выберите код или пароль.</string>
     <string name="no_devices">Компьютеры не найдены</string>
     <string name="network_hint">Убедитесь, что оба устройства в одной сети Wi-Fi.</string>
     <string name="nfc_wait">Метка прочитана. Ищем компьютер…</string>
@@ -30,7 +30,7 @@
     <string name="check_number">Подтвердите запрос на ПК, только если цифры совпадают.</string>
     <string name="code">Код</string>
     <string name="password">Пароль</string>
-    <string name="pin">Разовый код</string>
+    <string name="pin">Код сопряжения</string>
     <string name="pin_hint">10 цифр</string>
     <string name="password_hint">От 12 символов</string>
     <string name="ip">IP-адрес компьютера</string>
@@ -102,4 +102,11 @@
     <string name="power_warning">Удалённый сеанс завершится. Сохраните работу на компьютере.</string>
     <string name="apply_sizes">Применить</string>
     <string name="remote_no_audio">Аудиовыход недоступен</string>
+    <string name="saved_pcs">Мои компьютеры</string>
+    <string name="last_address">Последний адрес</string>
+    <string name="forget">Забыть</string>
+    <string name="forget_hint">Удалить ключ на телефоне? Для отзыва доступа удалите телефон и на компьютере.</string>
+    <string name="save_failed">Не удалось сохранить компьютер. Для повторного входа потребуется сопряжение.</string>
+    <string name="connecting_saved">Восстановление соединения…</string>
+    <string name="access_removed">Доступ отозван или ключ недоступен. Повторите сопряжение.</string>
 </resources>

@@ -20,6 +20,7 @@ async fn main() -> io::Result<()> {
         Endpoint::connect(stream, "1234567890", Some(grants)),
     )
     .await??;
+    issue_ticket(&peer).await?;
     println!("paired");
     serve(&mut peer, &image).await
 }
@@ -113,4 +114,16 @@ fn pattern() -> Vec<u8> {
         pixel.copy_from_slice(&color);
     }
     pixels
+}
+
+async fn issue_ticket(peer: &Endpoint) -> io::Result<()> {
+    peer.send
+        .send(Message::Paired(phone_protocol::Ticket {
+            computer: "12".repeat(32),
+            name: "Test PC".into(),
+            id: "34".repeat(16),
+            key: "56".repeat(32),
+        }))
+        .await
+        .map_err(io::Error::other)
 }

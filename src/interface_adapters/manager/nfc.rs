@@ -1,5 +1,8 @@
 #[path = "nfc/editor.rs"]
 mod editor;
+#[cfg(windows)]
+#[path = "nfc/pairing.rs"]
+mod pairing;
 #[path = "nfc/record.rs"]
 mod record;
 #[cfg(test)]
@@ -26,6 +29,8 @@ pub struct NfcPanel {
     generation: u64,
     #[cfg(windows)]
     pending_tap: Option<std::time::Instant>,
+    #[cfg(windows)]
+    pairing: Result<domain::nfc::pairing::Setup, Status>,
     file_busy: bool,
     writing: bool,
     recovery_required: bool,
@@ -87,6 +92,8 @@ impl NfcPanel {
             generation: 0,
             #[cfg(windows)]
             pending_tap: None,
+            #[cfg(windows)]
+            pairing: Err(Status::Unavailable),
             file_busy: false,
             writing: false,
             recovery_required: false,
@@ -117,6 +124,10 @@ impl NfcPanel {
         let recovery = self.recovery_required && self.draft.is_none();
         let activate = self.header(ui, locale, recovery);
         ui.horizontal_wrapped(|ui| self.summary(ui, locale));
+        #[cfg(windows)]
+        if !recovery && self.draft.is_none() && self.state.status == Status::Ready {
+            self.offer_pairing(ui, locale);
+        }
         if activate && recovery {
             self.refresh();
         } else if activate {
@@ -149,7 +160,7 @@ impl NfcPanel {
         } else {
             (
                 locale.text("Records", "Записи"),
-                self.state.status == Status::Ready,
+                self.state.status == Status::Ready && !self.busy(),
             )
         };
         ui.add_enabled(enabled, egui::Button::new(title)).clicked()
@@ -191,11 +202,21 @@ impl NfcPanel {
         }
     }
 
+    fn observe(&mut self, state: Snapshot) {
+        #[cfg(windows)]
+        if self.state.content != state.content
+            || self.state.status != state.status
+            || self.state.writable != state.writable
+            || self.state.max_content_size != state.max_content_size
+        {
+            self.pairing = pairing::prepare(&state);
+        }
+        self.state = state;
+    }
+
     fn apply_event(&mut self, event: Event) {
         match event {
-            Event::Observed(state) => {
-                self.state = state;
-            }
+            Event::Observed(state) => self.observe(state),
             Event::Disconnected => self.state.status = Status::Unavailable,
             Event::Written(status) => self.written(status),
             Event::Refreshed(state) => self.refreshed(state),
@@ -222,7 +243,7 @@ impl NfcPanel {
         self.writing = false;
         match Draft::from_snapshot(&state) {
             Ok(draft) => {
-                self.state = state;
+                self.observe(state);
                 if self.draft.is_some() {
                     self.generation = self.generation.wrapping_add(1);
                     self.draft = Some(draft);
@@ -414,7 +435,7 @@ fn status_text(locale: Locale, value: Status) -> &'static str {
         Status::Denied => locale.text("Access denied", "Доступ запрещён"),
         Status::Failed => locale.text("Operation failed", "Ошибка операции"),
         Status::TimedOut => locale.text("Timed out", "Истекло время ожидания"),
-        Status::Busy => locale.text("Tag busy", "Метка занята"),
+        Status::Busy => locale.text("NFC controller busy", "Контроллер NFC занят"),
         Status::ReadOnly => locale.text("Read-only tag", "Метка только для чтения"),
         Status::Incompatible => {
             locale.text("Incompatible module driver", "Несовместимый драйвер модуля")

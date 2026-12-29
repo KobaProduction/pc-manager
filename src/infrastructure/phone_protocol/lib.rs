@@ -1,5 +1,4 @@
-//! One connection per invitation. Both roles prove knowledge of the displayed
-//! password before either side accepts input or screen data.
+//! Each WebRTC session proves possession of a pairing secret or a saved device key.
 use serde::Serialize;
 mod rtc;
 mod signal;
@@ -15,6 +14,42 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub use wire::{Command, Message, Reply};
 
 pub const PORT: u16 = 9173;
+pub const RESUME_PORT: u16 = 9174;
+pub const ID_LEN: usize = 32;
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Ticket {
+    pub computer: String,
+    pub name: String,
+    pub id: String,
+    pub key: String,
+}
+
+impl Ticket {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        valid_id(&self.id)
+            && self.key.len() == 64
+            && self.key.bytes().all(|c| c.is_ascii_hexdigit())
+            && self.computer.len() == 64
+            && self
+                .computer
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            && self.name.len() <= 256
+    }
+}
+
+impl std::fmt::Debug for Ticket {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Ticket(<redacted>)")
+    }
+}
+
+#[must_use]
+pub fn valid_id(id: &str) -> bool {
+    id.len() == ID_LEN && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
 pub const MAX_TEXT: usize = 1024;
 const PASSWORD_DIGITS: usize = 10;
 const PROTOCOL: &[u8] = b"KobaPC/phone/2/webrtc";

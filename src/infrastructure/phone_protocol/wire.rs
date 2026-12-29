@@ -54,6 +54,7 @@ pub enum Reply {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
+    Paired(super::Ticket),
     Input(Command),
     Status(Reply),
 }
@@ -62,6 +63,11 @@ pub enum Message {
 impl Message {
     pub(super) fn encode(&self) -> Vec<u8> {
         match self {
+            Self::Paired(ticket) => {
+                let mut bytes = vec![133];
+                serde_json::to_writer(&mut bytes, ticket).expect("serializing string fields");
+                bytes
+            }
             Self::Input(Command::Move(x, y)) => pair(1, x.to_be_bytes(), y.to_be_bytes()),
             Self::Input(Command::Scroll(n)) => [&[2][..], &n.to_be_bytes()].concat(),
             Self::Input(Command::Tap(x, y)) => pair(3, x.to_be_bytes(), y.to_be_bytes()),
@@ -79,6 +85,13 @@ impl Message {
             [17, n @ 0..=100] => Ok(Self::Input(Command::SetVolume(n))),
             [18, on @ 0..=1] => Ok(Self::Input(Command::SetMuted(on == 1))),
             [131, n @ 0..=100, on @ 0..=1] => Ok(Self::Status(Reply::Volume(n, on == 1))),
+            [133, ref bytes @ ..] => {
+                let ticket: super::Ticket = serde_json::from_slice(bytes).map_err(invalid)?;
+                if !ticket.valid() {
+                    return Err(invalid("ticket"));
+                }
+                Ok(Self::Paired(ticket))
+            }
             [132] => Ok(Self::Status(Reply::NoAudio)),
             _ => Self::input(bytes),
         }

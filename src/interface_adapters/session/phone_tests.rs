@@ -49,15 +49,12 @@ async fn pair(screen: bool) -> (Endpoint, Endpoint) {
         .unwrap();
     let (pc, _) = socket.accept().await.unwrap();
     let code = invitation().unwrap();
+    let grants = phone_protocol::Grants {
+        screen,
+        power: false,
+    };
     let (a, b) = tokio::join!(
-        Endpoint::connect(
-            pc,
-            &code,
-            Some(phone_protocol::Grants {
-                screen,
-                power: false
-            })
-        ),
+        Endpoint::connect(pc, &code, Some(grants)),
         Endpoint::connect(mobile, &code, None)
     );
     (a.unwrap(), b.unwrap())
@@ -73,6 +70,7 @@ fn request(screen: bool) -> (PhoneRequest, tokio::sync::mpsc::Receiver<PhoneEven
             grants: interprocess_communication::integrations::PhoneGrants {
                 screen,
                 power: false,
+                ..Default::default()
             },
         },
         lease,
@@ -94,7 +92,7 @@ async fn scenario(screen: bool) {
         }
         send(&mobile, Command::Disconnect).await;
     };
-    let (result, ()) = tokio::join!(serve(host, &request, Synthetic), client);
+    let (result, ()) = tokio::join!(serve(host, request.grants, Synthetic), client);
     result.unwrap();
 }
 async fn send(peer: &Endpoint, command: Command) {

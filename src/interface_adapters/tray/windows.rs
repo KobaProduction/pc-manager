@@ -205,8 +205,8 @@ fn status_labels(health: Option<RuntimeHealth>) -> (&'static str, &'static str) 
             ("Background components ready", "Фоновые компоненты работают")
         }
         Some(RuntimeHealth::CoreUnavailable) => (
-            "Koba PC Manager service unavailable",
-            "Служба Koba PC Manager недоступна",
+            "PC Manager service unavailable. Charge limit not monitored.",
+            "Служба PC Manager недоступна. Порог заряда не контролируется.",
         ),
         Some(RuntimeHealth::VersionMismatch) => {
             ("Incompatible components", "Несовместимые компоненты")

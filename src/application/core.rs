@@ -64,23 +64,50 @@ impl<'a, F: FirmwarePort, S: PolicyStore> MaintainChargePolicy<'a, F, S> {
         self.perform([command], |command| connection.set(command))
     }
 
-    pub fn maintain<B: BatteryPort>(&self, battery: &mut B, reconcile: bool) {
-        let Ok(Some(limit)) = self.admitted_policy() else {
-            return;
-        };
-        let verify_cutoff = limit == ChargeLimit::Protection80
-            && matches!(battery.read(), Observation::Ready(telemetry) if charging_above_protection_limit(&telemetry));
-        if !reconcile && !verify_cutoff {
-            return;
+    /// Return a diagnostic for a missed check. The resident authority records transitions.
+    #[must_use]
+    pub fn maintain<B: BatteryPort>(
+        &self,
+        battery: &mut B,
+        reconcile: bool,
+    ) -> Option<ChargeEvent> {
+        let limit = self.admitted_policy().ok()??;
+        let cutoff = observe_cutoff(battery, limit);
+        if !reconcile && cutoff != Some(true) {
+            return None;
         }
-        let Ok(control) = self.firmware.connect() else {
-            return;
+        let (control, observed) = match self.observe_limit(limit) {
+            Ok(verified) => verified,
+            Err(failure) => return Some(failure),
         };
-        let Ok(observed) = control.charge() else {
-            return;
-        };
-        let decision = maintenance_decision(limit, observed, verify_cutoff);
+        let decision = maintenance_decision(limit, observed, cutoff == Some(true));
         self.execute_maintenance(&control, decision, limit, observed);
+        cutoff.is_none().then_some(ChargeEvent {
+            reason: "battery-unavailable",
+            observed: Some(observed),
+            desired: limit,
+            outcome: Outcome::Unavailable,
+        })
+    }
+
+    fn observe_limit(
+        &self,
+        desired: ChargeLimit,
+    ) -> Result<(F::Connection, ChargeLimit), ChargeEvent> {
+        let diagnostic = |reason, outcome| ChargeEvent {
+            reason,
+            observed: None,
+            desired,
+            outcome,
+        };
+        let control = self
+            .firmware
+            .connect()
+            .map_err(|e| diagnostic("firmware-connect", e))?;
+        let observed = control
+            .charge()
+            .map_err(|e| diagnostic("firmware-read", e))?;
+        Ok((control, observed))
     }
 
     fn execute_maintenance(
@@ -138,7 +165,20 @@ impl<'a, F: FirmwarePort, S: PolicyStore> MaintainChargePolicy<'a, F, S> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+fn observe_cutoff(battery: &mut impl BatteryPort, limit: ChargeLimit) -> Option<bool> {
+    if limit == ChargeLimit::Full {
+        return Some(false);
+    }
+    let Observation::Ready(telemetry) = battery.read() else {
+        return None;
+    };
+    if telemetry.online? && telemetry.charging? && telemetry.percent? >= 80 {
+        telemetry.rate_w.filter(|rate| rate.is_finite())?;
+    }
+    Some(charging_above_protection_limit(&telemetry))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ChargeEvent {
     pub reason: &'static str,
     pub observed: Option<ChargeLimit>,

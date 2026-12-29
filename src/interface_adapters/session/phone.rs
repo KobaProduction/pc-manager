@@ -1,17 +1,23 @@
-use super::{interfaces, mdns, phone_desktop::WindowsDesktop};
+use super::{interfaces, mdns, phone_desktop::WindowsDesktop, phone_store};
 use crate::device_identity::Device;
+use interprocess_communication::integrations::PhoneGrants;
+#[path = "phone_registry.rs"]
+mod registry;
+#[path = "phone_resume.rs"]
+mod resume;
 use application::session::phone::{self, Action, Output};
 use interprocess_communication::integrations::{PhoneEvent, PhoneRequest};
 use phone_protocol::{Command, Endpoint, Message, PORT, Reply, invitation};
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+pub(super) use resume::Hub;
+use std::{io, net::SocketAddr, time::Duration};
+use tokio::{net::TcpListener, time::timeout};
 
-const INVITATION: Duration = Duration::from_mins(2);
-const SESSION: Duration = Duration::from_hours(1);
+const PAIRING_WINDOW: Duration = Duration::from_mins(2);
+const PASSWORD_WINDOW: Duration = Duration::from_hours(1);
 const IDLE: Duration = Duration::from_secs(12);
 
-pub(super) fn start(mut request: PhoneRequest, slot: Arc<Semaphore>, device: Arc<Device>) {
-    let Ok(permit) = slot.try_acquire_owned() else {
+fn start(mut request: PhoneRequest, hub: Hub) {
+    let Ok(permit) = hub.invitations.clone().try_acquire_owned() else {
         let _ = request.events.try_send(PhoneEvent::Busy);
         return;
     };
@@ -21,7 +27,7 @@ pub(super) fn start(mut request: PhoneRequest, slot: Arc<Semaphore>, device: Arc
         tokio::select! {
             biased;
             ()=request.events.closed()=>{},
-            result=run(&request,&device,consent)=>{
+            result=run(&request,&hub,consent)=>{
                 let event=result.unwrap_or(PhoneEvent::Failed);
                 let _=request.events.send(event).await;
             }
@@ -31,27 +37,25 @@ pub(super) fn start(mut request: PhoneRequest, slot: Arc<Semaphore>, device: Arc
 
 async fn run(
     request: &PhoneRequest,
-    device: &Device,
-    mut consent: Option<tokio::sync::oneshot::Receiver<()>>,
+    hub: &Hub,
+    consent: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> io::Result<PhoneEvent> {
     let link = interface(request.address).await?;
     let key = AccessKey::new(request.password.as_deref())?;
     let listener = TcpListener::bind((link.ip, PORT)).await?;
-    let mut advertisement = Some(device);
-    loop {
-        let waiting = key.wait(&listener, link, request, advertisement.take());
-        let pair = match waiting.await? {
-            Ok(pair) => pair,
-            Err(event) => return Ok(event),
-        };
-        if key.nfc() {
-            approve_tap(request, &pair, consent.take()).await?;
-        }
-        let event = connected(request, pair.1, pair.0).await;
-        if !key.reusable() {
-            return event;
-        }
+    let waiting = key.wait(&listener, link, request, &hub.device);
+    let mut pair = match waiting.await? {
+        Ok(pair) => pair,
+        Err(event) => return Ok(event),
+    };
+    let Some(name) = pair.0.registration.take() else {
+        return Ok(PhoneEvent::UpdateRequired);
+    };
+    if key.nfc() {
+        approve_tap(request, &pair, consent).await?;
     }
+    hub.enroll(pair.0, name, request.grants).await?;
+    Ok(PhoneEvent::Saved)
 }
 
 async fn approve_tap(
@@ -64,14 +68,6 @@ async fn approve_tap(
     confirm_phone(approval, endpoint).await
 }
 
-async fn connected(
-    request: &PhoneRequest,
-    peer: std::net::Ipv4Addr,
-    endpoint: Endpoint,
-) -> io::Result<PhoneEvent> {
-    report(request, PhoneEvent::Connected(peer)).await?;
-    session(endpoint, request).await
-}
 struct AccessKey {
     pin: String,
     auth: String,
@@ -98,28 +94,37 @@ impl AccessKey {
     fn nfc(&self) -> bool {
         self.auth.starts_with("nfc-")
     }
-    fn reusable(&self) -> bool {
-        self.auth == "password"
+    fn waiting_event(&self) -> PhoneEvent {
+        if self.auth == "code" {
+            PhoneEvent::Listening(self.pin.clone())
+        } else {
+            PhoneEvent::Waiting
+        }
+    }
+    fn window(&self) -> Duration {
+        if self.auth == "password" {
+            PASSWORD_WINDOW
+        } else {
+            PAIRING_WINDOW
+        }
     }
     async fn wait(
         &self,
         listener: &TcpListener,
         link: interfaces::Link,
         request: &PhoneRequest,
-        device: Option<&Device>,
+        device: &Device,
     ) -> io::Result<Result<Peer, PhoneEvent>> {
-        let discovery = device.map(|d| mdns::phone(d, link, &self.auth));
-        if matches!(discovery, Some(Err(_))) {
+        let discovery = mdns::phone(device, link, &self.auth);
+        if discovery.is_err() {
             report(request, PhoneEvent::DiscoveryFailed).await?;
         }
-        let event = if self.auth == "code" {
-            PhoneEvent::Listening(self.pin.clone())
-        } else {
-            PhoneEvent::Waiting
-        };
-        report(request, event).await?;
-        let duration = if self.reusable() { SESSION } else { INVITATION };
-        let Ok(attempt) = timeout(duration, authenticate(listener, link, request, &self.pin)).await
+        report(request, self.waiting_event()).await?;
+        let Ok(attempt) = timeout(
+            self.window(),
+            authenticate(listener, link, request, &self.pin),
+        )
+        .await
         else {
             return Ok(Err(PhoneEvent::Expired));
         };
@@ -141,10 +146,10 @@ async fn confirm_phone(
         .map_err(io::Error::other)
 }
 
-fn grants(request: &PhoneRequest) -> phone_protocol::Grants {
+fn protocol_grants(grants: PhoneGrants) -> phone_protocol::Grants {
     phone_protocol::Grants {
-        screen: request.grants.screen,
-        power: request.grants.power,
+        screen: grants.screen,
+        power: grants.power,
     }
 }
 
@@ -163,7 +168,7 @@ async fn authenticate(
             continue;
         }
         stream.set_nodelay(true)?;
-        let handshake = Endpoint::connect(stream, pin, Some(grants(request)));
+        let handshake = Endpoint::connect(stream, pin, Some(protocol_grants(request.grants)));
         if let Ok(Ok(endpoint)) = timeout(Duration::from_secs(14), handshake).await {
             return Ok(Some((endpoint, *peer.ip())));
         }
@@ -182,15 +187,6 @@ async fn interface(address: std::net::Ipv4Addr) -> io::Result<interfaces::Link> 
         .find(|l| l.ip == address && l.ip.is_private())
         .ok_or_else(|| io::Error::other("no private interface"))
 }
-async fn session(endpoint: Endpoint, request: &PhoneRequest) -> io::Result<PhoneEvent> {
-    match timeout(SESSION, serve(endpoint, request, WindowsDesktop)).await {
-        Ok(Ok(())) => Ok(PhoneEvent::Closed),
-        Ok(Err(err)) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(PhoneEvent::Closed),
-        Ok(Err(err)) => Err(err),
-        Err(_) => Ok(PhoneEvent::Expired),
-    }
-}
-
 async fn report(request: &PhoneRequest, event: PhoneEvent) -> io::Result<()> {
     request
         .events
@@ -199,33 +195,41 @@ async fn report(request: &PhoneRequest, event: PhoneEvent) -> io::Result<()> {
         .map_err(|_| io::Error::other("manager closed"))
 }
 
+struct Access {
+    grants: PhoneGrants,
+    stream: tokio::sync::watch::Sender<bool>,
+}
 trait LocalDesktop: phone::Desktop + Copy + Send + 'static {}
 impl<T: phone::Desktop + Copy + Send + 'static> LocalDesktop for T {}
 
 async fn serve(
     mut endpoint: Endpoint,
-    request: &PhoneRequest,
+    grants: PhoneGrants,
     desktop: impl LocalDesktop,
 ) -> io::Result<()> {
     let (enable, active) = tokio::sync::watch::channel(false);
+    let access = Access {
+        grants,
+        stream: enable,
+    };
     let stream = screen::publish(
         active,
         endpoint.transmit.clone(),
         endpoint.keyframe.clone(),
-        request.events.clone(),
+        access.stream.clone(),
         desktop,
     );
     tokio::select! {
         result=stream=>result,
-        result=controls(&mut endpoint,request,desktop,enable)=>result,
+        result=controls(&mut endpoint,&access,desktop)=>result,
     }
 }
 async fn controls(
     endpoint: &mut Endpoint,
-    request: &PhoneRequest,
+    request: &Access,
     desktop: impl LocalDesktop,
-    enable: tokio::sync::watch::Sender<bool>,
 ) -> io::Result<()> {
+    // Every authenticated command or heartbeat renews the lease. A dead peer stops renewing it.
     while let Some(message) = timeout(IDLE, endpoint.receive.recv()).await? {
         let Message::Input(command) = message else {
             return Err(io::Error::other("unexpected status"));
@@ -233,7 +237,7 @@ async fn controls(
         if command == Command::Disconnect {
             return Ok(());
         }
-        if let Some(reply) = dispatch(command, request, desktop, &enable).await? {
+        if let Some(reply) = dispatch(command, request, desktop).await? {
             endpoint
                 .send
                 .try_send(Message::Status(reply))
@@ -242,29 +246,61 @@ async fn controls(
     }
     Ok(())
 }
-fn allowed(command: &Command, request: &PhoneRequest) -> bool {
-    let power = matches!(command, Command::Sleep | Command::Shutdown);
-    command.allowed(request.grants.screen) && (!power || request.grants.power)
+
+fn allowed(command: &Command, grants: PhoneGrants) -> bool {
+    command.allowed(grants.screen)
+        && match command {
+            Command::Sleep | Command::Shutdown => grants.power,
+            Command::PreviousTrack
+            | Command::PlayPause
+            | Command::NextTrack
+            | Command::ReadVolume
+            | Command::SetVolume(_)
+            | Command::SetMuted(_) => grants.controls.media,
+            Command::PreviousSlide
+            | Command::NextSlide
+            | Command::StartSlides
+            | Command::EndSlides => grants.controls.slides,
+            Command::Ping | Command::Disconnect | Command::Stream(_) => true,
+            input => allows_input(input, grants.controls.input),
+        }
+}
+
+fn allows_input(command: &Command, enabled: bool) -> bool {
+    enabled
+        && matches!(
+            command,
+            Command::Move(..)
+                | Command::Scroll(_)
+                | Command::Click
+                | Command::SecondaryClick
+                | Command::MiddleClick
+                | Command::Text(_)
+                | Command::Enter
+                | Command::Backspace
+                | Command::Tap(..)
+        )
 }
 
 async fn dispatch(
     command: Command,
-    request: &PhoneRequest,
+    request: &Access,
     desktop: impl LocalDesktop,
-    enable: &tokio::sync::watch::Sender<bool>,
 ) -> io::Result<Option<Reply>> {
-    if !allowed(&command, request) {
+    if !allowed(&command, request.grants) {
         return Ok(Some(Reply::Denied));
     }
     if let Command::Stream(active) = command {
-        enable.send_if_modified(|previous| std::mem::replace(previous, active) != active);
+        request
+            .stream
+            .send_if_modified(|previous| std::mem::replace(previous, active) != active);
         return Ok(None);
     }
     apply_command(command, request, desktop).await
 }
 async fn apply_command(
     command: Command,
-    request: &PhoneRequest,
+    request: &Access,
     desktop: impl LocalDesktop,
 ) -> io::Result<Option<Reply>> {
     let reply = match &command {
@@ -283,10 +319,10 @@ async fn apply_command(
 }
 async fn execute(
     action: Action,
-    request: &PhoneRequest,
+    request: &Access,
     desktop: impl phone::Desktop + Send + 'static,
 ) -> io::Result<Output> {
-    let events = request.events.clone();
+    let events = request.stream.clone();
     let screen = request.grants.screen;
     let completion = tokio::task::spawn_blocking(move || {
         if events.is_closed() {

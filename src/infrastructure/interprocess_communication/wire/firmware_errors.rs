@@ -14,6 +14,7 @@ const CODES: &[(FirmwareIssue, u8)] = &[
     (FirmwareIssue::ChargePolicyMissing, 21),
     (FirmwareIssue::ChargePolicyUnreadable, 22),
     (FirmwareIssue::ChargePolicyMismatch, 23),
+    (FirmwareIssue::ChargingPastLimit, 24),
 ];
 
 #[cfg(any(windows, target_os = "linux"))]

@@ -1,4 +1,8 @@
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <LinearLayout style="@style/Stack" android:id="@+id/saved_group" android:layout_marginBottom="16dp" android:visibility="gone">
+        <TextView style="@style/Label.Title" android:text="@string/saved_pcs" android:accessibilityHeading="true" />
+        <LinearLayout style="@style/Stack" android:id="@+id/saved_devices" />
+    </LinearLayout>
     <LinearLayout style="@style/Row">
         <TextView style="@style/Label.Title" android:text="@string/nearby" android:accessibilityHeading="true"
             android:layout_width="0dp" android:layout_weight="1" />

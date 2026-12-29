@@ -8,6 +8,25 @@ use tokio::{
     time::timeout,
 };
 
+#[test]
+fn pairing_requires_a_computer_id_android_can_restore() {
+    let mut ticket = super::Ticket {
+        computer: "af".repeat(32),
+        name: "Test PC".to_owned(),
+        id: "12".repeat(16),
+        key: "34".repeat(32),
+    };
+    let encoded = Message::Paired(ticket.clone()).encode();
+    assert_eq!(
+        Message::decode(&encoded).unwrap(),
+        Message::Paired(ticket.clone())
+    );
+    for invalid in ["pc".to_owned(), "AF".repeat(32), "zz".repeat(32)] {
+        ticket.computer = invalid;
+        assert!(Message::decode(&Message::Paired(ticket.clone()).encode()).is_err());
+    }
+}
+
 async fn pair(screen: bool) -> (Endpoint, Endpoint) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let mobile = TcpStream::connect(listener.local_addr().unwrap())
@@ -15,15 +34,12 @@ async fn pair(screen: bool) -> (Endpoint, Endpoint) {
         .unwrap();
     let (host, _) = listener.accept().await.unwrap();
     let code = super::invitation().unwrap();
+    let grants = crate::Grants {
+        screen,
+        power: !screen,
+    };
     let (a, b) = tokio::join!(
-        Endpoint::connect(
-            host,
-            &code,
-            Some(crate::Grants {
-                screen,
-                power: !screen
-            })
-        ),
+        Endpoint::connect(host, &code, Some(grants)),
         Endpoint::connect(mobile, &code, None)
     );
     (a.unwrap(), b.unwrap())

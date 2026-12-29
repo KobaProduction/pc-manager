@@ -16,7 +16,7 @@ final class ConnectPage {
     private final LayoutInflater inflater;
     private final ScrollView root;
     private final LinearLayout primary, secondary;
-    private LinearLayout computers;
+    private LinearLayout computers, saved;
     private boolean timedOut;
     private final Runnable timeout = () -> { timedOut = true; devices(); };
 
@@ -81,6 +81,7 @@ final class ConnectPage {
 
     private void nearby() {
         inflater.inflate(R.layout.nearby, primary);
+        saved = root.findViewById(R.id.saved_devices);
         inflater.inflate(R.layout.more, secondary);
         computers = root.findViewById(R.id.devices);
         tool(R.id.refresh, this::restart);
@@ -110,9 +111,10 @@ final class ConnectPage {
 
     void devices() {
         if (computers == null) return;
+        savedDevices();
         computers.removeAllViews();
         for (Discovery.Computer pc : discovery.devices()) {
-            if (pc.nfc() && !host.matches(pc)) continue;
+            if ("trusted".equals(pc.auth) || pc.nfc() && !host.matches(pc)) continue;
             String mode = pc.nfc() ? "NFC" : ui.getString(pc.password ? R.string.password : R.string.pin);
             row(computers, R.drawable.ic_pc, pc.name, pc.ip + "  ·  " + mode, () -> host.open(pc, null));
         }
@@ -120,6 +122,36 @@ final class ConnectPage {
         root.findViewById(R.id.empty).setVisibility(empty ? View.VISIBLE : View.GONE);
         if (empty) emptyState();
         else root.findViewById(R.id.refresh).setVisibility(View.VISIBLE);
+    }
+
+    private void savedDevices() {
+        saved.removeAllViews();
+        for (TrustedComputers.Computer pc : host.trusted.devices()) {
+            String address = pc.address;
+            boolean found = false;
+            for (Discovery.Computer near : discovery.devices()) {
+                if (near.id.equals(pc.id) && "trusted".equals(near.auth)) {
+                    address = near.ip;
+                    found = true;
+                    break;
+                }
+            }
+            String target = address;
+            String detail = ui.getString(found ? R.string.available : R.string.last_address) + " · " + target;
+            row(saved, R.drawable.ic_pc, pc.name, detail, () -> savedDialog(pc, target));
+        }
+        root.findViewById(R.id.saved_group).setVisibility(saved.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    void savedDialog(TrustedComputers.Computer pc, String ip) {
+        new AlertDialog.Builder(ui).setTitle(pc.name).setMessage(ip)
+            .setNegativeButton(R.string.close, null)
+            .setPositiveButton(R.string.connect, (d,w) -> host.restore(pc, ip))
+            .setNeutralButton(R.string.forget, (d,w) -> new AlertDialog.Builder(ui)
+                .setTitle(pc.name).setMessage(R.string.forget_hint)
+                .setNegativeButton(R.string.close, null)
+                .setPositiveButton(R.string.forget, (v,i) -> host.trusted.forget(pc)).show())
+            .show();
     }
 
     private void emptyState() {

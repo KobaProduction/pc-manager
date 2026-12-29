@@ -8,12 +8,15 @@ use domain::BuildIdentity;
 use interprocess_communication::machine::MachineClient;
 use windows_service::{
     service::{
-        Service, ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceSidType, ServiceStartType,
-        ServiceState, ServiceType,
+        Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceErrorControl,
+        ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo,
+        ServiceSidType, ServiceStartType, ServiceState, ServiceType,
     },
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
-use windows_sys::Win32::Foundation::{ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE};
+use windows_sys::Win32::Foundation::{
+    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE,
+};
 
 #[path = "machine_policy.rs"]
 mod machine_policy;
@@ -29,6 +32,8 @@ pub struct Previous {
     binary: PathBuf,
     start_type: ServiceStartType,
     running: bool,
+    failed: bool,
+    recovery: Recovery,
 }
 
 impl Host {
@@ -77,6 +82,8 @@ impl Host {
             binary,
             start_type: config.start_type,
             running,
+            failed: failed_automatic_service(config.start_type, status.exit_code),
+            recovery: Recovery::read(&service)?,
         }))
     }
 
@@ -109,7 +116,8 @@ impl Host {
         service
             .set_config_service_sid_info(ServiceSidType::Unrestricted)
             .map_err(io::Error::other)?;
-        if previous.is_some_and(|old| !old.running) {
+        Recovery::automatic().apply(&service)?;
+        if previous.is_some_and(|old| !old.running && !old.failed) {
             return Ok(false);
         }
         service.start::<&str>(&[]).map_err(io::Error::other)?;
@@ -155,6 +163,7 @@ impl Host {
         service
             .set_config_service_sid_info(previous.sid_type)
             .map_err(io::Error::other)?;
+        previous.recovery.apply(&service)?;
         if previous.running {
             service.start::<&str>(&[]).map_err(io::Error::other)?;
             wait(&service, ServiceState::Running)?;
@@ -247,4 +256,84 @@ mod tests {
             assert!(validate_command(binary, Path::new(&wrong)).is_err());
         }
     }
+}
+
+fn failed_automatic_service(start: ServiceStartType, exit: ServiceExitCode) -> bool {
+    start == ServiceStartType::AutoStart
+        && !matches!(
+            exit,
+            ServiceExitCode::NO_ERROR | ServiceExitCode::Win32(ERROR_SERVICE_NEVER_STARTED)
+        )
+}
+
+#[test]
+fn charge_service_upgrade_recovers_failures_but_respects_intentional_stops() {
+    let auto = ServiceStartType::AutoStart;
+    let crash = ServiceExitCode::Win32(1067);
+    assert!(failed_automatic_service(auto, crash));
+    assert!(!failed_automatic_service(auto, ServiceExitCode::NO_ERROR));
+    assert!(!failed_automatic_service(
+        auto,
+        ServiceExitCode::Win32(ERROR_SERVICE_NEVER_STARTED)
+    ));
+    assert!(!failed_automatic_service(ServiceStartType::Disabled, crash));
+    assert!(!failed_automatic_service(ServiceStartType::OnDemand, crash));
+}
+
+struct Recovery {
+    policy: ServiceFailureActions,
+    on_error: bool,
+}
+
+impl Recovery {
+    fn read(service: &Service) -> io::Result<Self> {
+        let mut policy = service.get_failure_actions().map_err(io::Error::other)?;
+        // None would leave an installed restart schedule in place on rollback.
+        policy.actions.get_or_insert_with(Vec::new);
+        Ok(Self {
+            policy,
+            on_error: service
+                .get_failure_actions_on_non_crash_failures()
+                .map_err(io::Error::other)?,
+        })
+    }
+
+    fn automatic() -> Self {
+        let actions = [5, 30, 120].map(|seconds| ServiceAction {
+            action_type: ServiceActionType::Restart,
+            delay: Duration::from_secs(seconds),
+        });
+        Self {
+            policy: ServiceFailureActions {
+                reset_period: ServiceFailureResetPeriod::After(Duration::from_hours(24)),
+                reboot_msg: None,
+                command: None,
+                actions: Some(actions.into()),
+            },
+            on_error: true,
+        }
+    }
+
+    fn apply(&self, service: &Service) -> io::Result<()> {
+        service
+            .update_failure_actions(self.policy.clone())
+            .map_err(io::Error::other)?;
+        service
+            .set_failure_actions_on_non_crash_failures(self.on_error)
+            .map_err(io::Error::other)
+    }
+}
+
+#[test]
+fn charge_service_recovers_with_backoff_without_rebooting_windows() {
+    let recovery = Recovery::automatic();
+    assert!(recovery.on_error);
+    let actions = recovery.policy.actions.unwrap();
+    assert!(
+        actions
+            .iter()
+            .all(|a| a.action_type == ServiceActionType::Restart)
+    );
+    let delays: Vec<_> = actions.iter().map(|a| a.delay.as_secs()).collect();
+    assert_eq!(delays, [5, 30, 120]);
 }

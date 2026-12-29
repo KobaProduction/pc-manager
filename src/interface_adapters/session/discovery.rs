@@ -32,9 +32,15 @@ impl Announcement {
     pub(super) fn phone(device: &Device, address: Ipv4Addr, auth: &str) -> io::Result<Self> {
         let mut result = Self::new(device, address, phone_protocol::PORT)?;
         result.service = "_koba-phone._tcp.local";
+        let prefix = if auth == "trusted" {
+            result.port = phone_protocol::RESUME_PORT;
+            "trusted"
+        } else {
+            "phone"
+        };
         let label = device.id.get(..8).ok_or_else(malformed)?;
-        result.instance = format!("phone-{label}.{}", result.service);
-        result.host = format!("phone-{label}.local");
+        result.instance = format!("{prefix}-{label}.{}", result.service);
+        result.host = format!("{prefix}-{label}.local");
         txt(&mut result.text, &format!("auth={auth}"));
         txt(&mut result.text, "v=2");
         Ok(result)

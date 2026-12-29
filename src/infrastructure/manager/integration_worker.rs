@@ -6,6 +6,8 @@ use std::{io, sync::mpsc as desktop, thread};
 use tokio::sync::{mpsc, watch};
 
 pub(crate) enum Work {
+    #[cfg(windows)]
+    Phone(interprocess_communication::integrations::PhoneChange),
     Change(Change),
     PairingCode,
 }
@@ -112,6 +114,8 @@ impl Worker {
     async fn handle(&self, request: Work, lease: Option<&PairingLease>) {
         let pairing = matches!(request, Work::PairingCode);
         let result = match request {
+            #[cfg(windows)]
+            Work::Phone(change) => self.client.phone_change(change).await,
             Work::Change(change) => self.client.change(change).await,
             Work::PairingCode if lease.is_some() => self.client.pairing_code().await,
             Work::PairingCode => Err(io::Error::other("pairing page is closed")),

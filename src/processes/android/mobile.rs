@@ -1,7 +1,7 @@
 use super::{
     Language,
     bridge::{Bridge, Request},
-    connection::{Event, Link},
+    connection::{Event, Link, Login},
     controls::{self, Action, Mode},
     keyboard::WindowAction,
     pad::Pad,
@@ -80,11 +80,11 @@ impl Mobile {
             }
         }
     }
-    fn connect(&mut self, ip: std::net::Ipv4Addr, key: String, ctx: &Context) {
+    fn connect(&mut self, ip: std::net::Ipv4Addr, key: Login, ctx: &Context) {
         if self.link.is_some() {
             return;
         }
-        let addr = std::net::SocketAddrV4::new(ip, phone_protocol::PORT);
+        let addr = std::net::SocketAddrV4::new(ip, key.port());
         self.link = Link::start(addr, key, ctx.clone()).ok();
         if self.link.is_none() {
             self.bridge.status(3);
@@ -113,6 +113,7 @@ impl Mobile {
     }
     fn on_event(&mut self, ctx: &Context, event: Event) {
         match event {
+            Event::Paired(ticket) => self.bridge.remember(ticket),
             Event::Ready(grants) => {
                 self.ready = Some(grants);
                 self.bridge.status(1);

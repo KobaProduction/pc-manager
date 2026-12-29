@@ -87,6 +87,11 @@ async fn observe_links(
 
 fn publish(public: &watch::Sender<Arc<AdminState>>, observed: AdminState) {
     public.send_if_modified(|previous| {
+        #[cfg(windows)]
+        let observed = AdminState {
+            phones: previous.phones.clone(),
+            ..observed
+        };
         if **previous == observed {
             return false;
         }
@@ -152,6 +157,8 @@ impl Endpoints {
             settings: settings.public(),
             home_assistant_activity: homes.activity(&settings.home_assistant),
             addresses: display_addresses(links),
+            #[cfg(windows)]
+            phones: Vec::new(),
             home_assistant_ready: ha.is_some_and(|active| active.listener.running()),
             mcp_ready: mcp.is_some_and(|active| active.listener.running()),
             mcp_authority: mcp.and_then(|active| active.authority.clone()),

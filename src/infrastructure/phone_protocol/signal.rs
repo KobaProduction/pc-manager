@@ -1,4 +1,4 @@
-//! SDP is authenticated by the one-use invitation before any ICE traffic.
+//! SDP is authenticated by the pairing secret or saved device key before any ICE traffic.
 use super::{Channel, Grants, Role, invalid, rtc::Peer};
 use std::{io, time::Instant};
 use str0m::{
@@ -10,19 +10,23 @@ use tokio::net::{TcpStream, UdpSocket};
 
 pub(super) const LABEL: &str = "koba.input.v2";
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Answer {
+    Session(String),
+    Register { sdp: String, name: String },
+}
+
 impl Peer {
     pub(super) async fn negotiate(
         stream: TcpStream,
         pin: &str,
         grant: Option<Grants>,
+        name: Option<&str>,
     ) -> io::Result<Self> {
         let local = stream.local_addr()?.ip();
         let remote = stream.peer_addr()?.ip();
-        let role = if grant.is_some() {
-            Role::Computer
-        } else {
-            Role::Phone
-        };
+        let role = grant.map_or(Role::Phone, |_| Role::Computer);
         let mut signal = Channel::pair(stream, role, pin)
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
@@ -30,7 +34,7 @@ impl Peer {
         peer.comparison = signal.comparison;
         match grant {
             Some(grants) => peer.offer(&mut signal, grants).await?,
-            None => peer.answer(&mut signal).await?,
+            None => peer.answer(&mut signal, name).await?,
         }
         peer.lease = Some(signal.stream);
         Ok(peer)
@@ -60,7 +64,7 @@ impl Peer {
         changes.add_channel(LABEL.into());
         let (offer, pending) = changes.apply().ok_or_else(|| invalid("offer"))?;
         signal.send(&(grants, offer.to_sdp_string())).await?;
-        let answer = signal.receive::<String>().await?;
+        let answer = self.description(signal.receive().await?)?;
         let answer = SdpAnswer::from_sdp_string(&answer).map_err(invalid)?;
         self.rtc
             .sdp_api()
@@ -69,11 +73,42 @@ impl Peer {
         self.grants = grants;
         Ok(())
     }
-    async fn answer(&mut self, signal: &mut Channel<TcpStream>) -> io::Result<()> {
+    fn description(&mut self, answer: Answer) -> io::Result<String> {
+        match answer {
+            Answer::Session(sdp) => Ok(sdp),
+            Answer::Register { sdp, name } => {
+                if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control)
+                {
+                    return Err(invalid("phone name"));
+                }
+                self.registration = Some(name);
+                Ok(sdp)
+            }
+        }
+    }
+
+    async fn answer(
+        &mut self,
+        signal: &mut Channel<TcpStream>,
+        name: Option<&str>,
+    ) -> io::Result<()> {
         let (grants, description) = signal.receive::<(Grants, String)>().await?;
         let offer = SdpOffer::from_sdp_string(&description).map_err(invalid)?;
         let answer = self.rtc.sdp_api().accept_offer(offer).map_err(invalid)?;
         self.grants = grants;
-        signal.send(&answer.to_sdp_string()).await
+        let sdp = answer.to_sdp_string();
+        let reply = match name {
+            Some(name) => Answer::Register {
+                sdp,
+                name: name.into(),
+            },
+            _ => Answer::Session(sdp),
+        };
+        signal.send(&reply).await?;
+        // A data-only answer has no video feedback timer. Drive ICE once even when
+        // the first inbound connectivity check cannot cross the phone's NAT.
+        self.rtc
+            .handle_input(str0m::Input::Timeout(Instant::now()))
+            .map_err(invalid)
     }
 }

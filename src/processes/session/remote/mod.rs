@@ -29,6 +29,9 @@ mod phone;
 #[cfg(windows)]
 #[path = "../../../infrastructure/session/phone_desktop.rs"]
 mod phone_desktop;
+#[cfg(windows)]
+#[path = "../../../infrastructure/session/phone_store.rs"]
+mod phone_store;
 #[path = "../../../interface_adapters/session/home_presence.rs"]
 mod presence;
 #[path = "../../../interface_adapters/session/websocket.rs"]
@@ -99,6 +102,8 @@ impl Binding {
         Arc::new(AdminState {
             settings: self.settings.borrow().public(),
             addresses: Vec::new(),
+            #[cfg(windows)]
+            phones: Vec::new(),
             home_assistant_ready: false,
             home_assistant_activity: std::collections::BTreeMap::new(),
             mcp_ready: false,
@@ -126,19 +131,31 @@ impl Host {
         })
     }
 
+    #[cfg(windows)]
+    async fn phone_hub(&self) -> phone::Hub {
+        phone::Hub::new(
+            self.directory.clone(),
+            self.public.clone(),
+            self.gateway.device.clone(),
+        )
+        .await
+    }
     pub async fn run(self) -> io::Result<()> {
-        let Self {
-            gateway,
-            server,
-            jobs,
-            public,
-            links,
-            directory,
-        } = self;
+        #[cfg(windows)]
+        let phones = self.phone_hub().await;
+        #[cfg(windows)]
+        let _resume = phones.listen(self.links.subscribe());
+        let admin = admin(
+            self.gateway.clone(),
+            self.public.subscribe(),
+            self.jobs,
+            #[cfg(windows)]
+            phones,
+        );
         tokio::try_join!(
-            server.run(),
-            admin(gateway.clone(), public.subscribe(), jobs),
-            network::run(gateway, public, links, directory),
+            self.server.run(),
+            admin,
+            network::run(self.gateway, self.public, self.links, self.directory),
         )?;
         Ok(())
     }
@@ -148,9 +165,8 @@ async fn admin(
     gateway: Gateway,
     state: watch::Receiver<Arc<AdminState>>,
     mut jobs: mpsc::Receiver<AdminJob>,
+    #[cfg(windows)] phones: phone::Hub,
 ) -> io::Result<()> {
-    #[cfg(windows)]
-    let phone_slot = Arc::new(tokio::sync::Semaphore::new(1));
     while let Some(job) = jobs.recv().await {
         if job.complete.is_closed() {
             continue;
@@ -159,7 +175,7 @@ async fn admin(
             &gateway,
             job.op,
             #[cfg(windows)]
-            &phone_slot,
+            &phones,
         )
         .await;
         let reply = admin_reply(&gateway, &state.borrow(), output);
@@ -171,7 +187,7 @@ async fn admin(
 async fn admin_operation(
     gateway: &Gateway,
     operation: AdminOperation,
-    #[cfg(windows)] phone_slot: &Arc<tokio::sync::Semaphore>,
+    #[cfg(windows)] phones: &phone::Hub,
 ) -> Result<Option<String>, &'static str> {
     match operation {
         AdminOperation::Change(change) => {
@@ -183,9 +199,11 @@ async fn admin_operation(
         }
         #[cfg(windows)]
         AdminOperation::Phone(request) => {
-            phone::start(request, phone_slot.clone(), gateway.device.clone());
+            phones.start(request);
             Ok(None)
         }
+        #[cfg(windows)]
+        AdminOperation::PhoneChange(change) => phones.change(change).await,
         AdminOperation::PairingCode => gateway.issue_pairing_code().map(Some),
     }
 }

@@ -15,6 +15,7 @@ pub struct Authority<F, B> {
     files: PolicyFiles,
     firmware: F,
     battery: B,
+    missed_check: Option<application::core::ChargeEvent>,
 }
 
 impl<F: FirmwarePort, B: BatteryPort> Authority<F, B> {
@@ -31,6 +32,7 @@ impl<F: FirmwarePort, B: BatteryPort> Authority<F, B> {
             files: PolicyFiles { root },
             firmware,
             battery,
+            missed_check: None,
         })
     }
 
@@ -48,8 +50,14 @@ impl<F: FirmwarePort, B: BatteryPort> Authority<F, B> {
     }
 
     pub fn maintain(&mut self, reconcile: bool) {
-        MaintainChargePolicy::new(&self.firmware, &self.files)
+        let missed = MaintainChargePolicy::new(&self.firmware, &self.files)
             .maintain(&mut self.battery, reconcile);
+        if missed != self.missed_check {
+            if let Some(event) = missed {
+                self.files.record(event);
+            }
+            self.missed_check = missed;
+        }
     }
 }
 
@@ -231,6 +239,50 @@ mod tests {
         assert_eq!(reopened.files.load()?, Some(ChargeLimit::Protection80));
         Ok(())
     }
+    #[test]
+    fn charge_guard_audits_each_outage_once_and_recovers_without_restarting() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let firmware = FirmwareFixture::new(directory.path(), Outcome::Confirmed);
+        let mut authority = firmware.authority()?;
+        authority.files.save(ChargeLimit::Protection80)?;
+        authority.firmware.connection_error = Some(Outcome::TimedOut);
+        authority.maintain(true);
+        authority.maintain(true);
+        assert!(firmware.writes.borrow().is_empty());
+        authority.firmware.connection_error = None;
+        authority.maintain(true);
+        let log = fs::read_to_string(directory.path().join("charge-events.jsonl"))?;
+        assert_eq!(log.matches("firmware-connect").count(), 1);
+        assert!(log.contains("TimedOut"));
+        assert!(log.contains("over-limit-charging"));
+        Ok(())
+    }
+
+    struct OfflineBattery;
+
+    impl BatteryPort for OfflineBattery {
+        fn read(&mut self) -> Observation<BatteryTelemetry> {
+            Observation::Unavailable
+        }
+    }
+
+    #[test]
+    fn charge_guard_audits_missing_telemetry_without_guessing_a_write() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let firmware = FirmwareFixture::new(directory.path(), Outcome::Confirmed);
+        let mut authority = Authority::open(
+            directory.path().to_owned(),
+            firmware.clone(),
+            OfflineBattery,
+        )?;
+        authority.files.save(ChargeLimit::Protection80)?;
+        authority.maintain(true);
+        assert!(firmware.writes.borrow().is_empty());
+        let log = fs::read_to_string(directory.path().join("charge-events.jsonl"))?;
+        assert!(log.contains("battery-unavailable"));
+        Ok(())
+    }
+
     fn eligible_battery() -> BatteryTelemetry {
         BatteryTelemetry {
             online: Some(true),

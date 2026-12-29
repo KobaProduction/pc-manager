@@ -94,7 +94,7 @@ have been inspected; never infer it from task registration alone.
 
 Updates use Restart Manager to quiesce owned executable/DLL users and restore prior
 clients. An upgrade configures the service without starting an intentionally stopped
-or disabled host; an originally running host is restarted and probed. Fresh installation
+or disabled host. The installer starts and probes a previously running host or an automatic service that exited with an error. Fresh installation
 starts and probes the service. Manifest pruning removes only previously owned obsolete
 payload files. User settings survive replacement and uninstall. If the replacement does not pass its readiness check, the maintenance helper restores the outgoing payload and runtime.
 

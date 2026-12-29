@@ -36,6 +36,13 @@ mismatch, unknown write outcome and unavailable endpoint remain distinct failure
 Battery telemetry is a separate read-only application port and an optional field in
 the version/build-checked device-state projection. Missing driver values remain unknown;
 policy readback, battery charging state and physical cutoff are separate facts.
+Windows configures the machine service to restart after abnormal exits or nonzero
+service failures, with delays of 5, 30 and then 120 seconds. Normal stops are preserved.
+The charge guard queues behind firmware operations. Its journal records the first
+failure of each continuous firmware connection, read or battery sampling outage.
+A live snapshot can warn that charging continues at or above 80% even with matching
+firmware readback. Missing telemetry never authorizes a forced rearm.
+
 Machine-owned MaintainChargePolicy serializes explicit selections and reconciliation
 through ChargeControl and PolicyStore. Intent is persisted before an authorized write;
 failed storage/read/qualification forbids automatic SET. Reconciliation writes only on

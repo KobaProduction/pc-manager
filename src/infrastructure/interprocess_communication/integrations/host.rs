@@ -14,6 +14,8 @@ use tokio::net::windows::named_pipe::NamedPipeServer as ServerSocket;
 pub enum AdminOperation {
     #[cfg(windows)]
     Phone(super::PhoneRequest),
+    #[cfg(windows)]
+    PhoneChange(super::PhoneChange),
     Change(Change),
     PairingCode,
 }
@@ -162,6 +164,20 @@ impl Peer {
                 grants,
                 password,
             } => self.phone(frames, address, grants, password).await,
+            other => self.command(frames, other).await,
+        }
+    }
+    async fn command(
+        &mut self,
+        mut frames: FramedRead<ServerSocket, FrameCodec>,
+        request: WireRequest,
+    ) -> io::Result<()> {
+        match request {
+            #[cfg(windows)]
+            WireRequest::PhoneChange(change) => {
+                self.submit(&mut frames, AdminOperation::PhoneChange(change))
+                    .await
+            }
             WireRequest::Watch => self.watch(frames).await,
             WireRequest::HoldPairing => self.hold_pairing(frames).await,
             WireRequest::Change(ChangeDto(change)) => {
@@ -169,6 +185,7 @@ impl Peer {
                     .await
             }
             WireRequest::PairingCode => self.issue_code(&mut frames).await,
+            _ => Err(invalid("unexpected integration request")),
         }
     }
     #[cfg(windows)]

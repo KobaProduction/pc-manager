@@ -31,6 +31,8 @@ pub struct IntegrationClient {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdminState {
+    #[cfg(windows)]
+    pub phones: Vec<PhoneDevice>,
     pub settings: IntegrationSettings,
     pub addresses: Vec<String>,
     pub home_assistant_ready: bool,
@@ -72,6 +74,13 @@ impl IntegrationClient {
             frames,
             identity: self.identity.clone(),
         })
+    }
+
+    /// # Errors
+    /// Reports transport failures, timeouts and incompatible replies.
+    #[cfg(windows)]
+    pub async fn phone_change(&self, change: PhoneChange) -> io::Result<AdminReply> {
+        self.request(WireRequest::PhoneChange(change)).await
     }
 
     /// # Errors
@@ -180,6 +189,8 @@ enum WireRequest {
     Change(ChangeDto),
     HoldPairing,
     #[cfg(windows)]
+    PhoneChange(PhoneChange),
+    #[cfg(windows)]
     Phone {
         address: std::net::Ipv4Addr,
         grants: PhoneGrants,
@@ -222,6 +233,8 @@ struct WireReply {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "AdminState", rename_all = "camelCase")]
 struct WireState {
+    #[cfg(windows)]
+    phones: Vec<PhoneDevice>,
     #[serde(with = "WireSettings")]
     settings: IntegrationSettings,
     addresses: Vec<String>,
@@ -322,7 +335,9 @@ mod host;
 #[cfg(windows)]
 mod phone;
 #[cfg(windows)]
-pub use phone::{PhoneEvent, PhoneGrants, PhoneLease, PhoneRequest};
+pub use phone::{
+    PhoneChange, PhoneControls, PhoneDevice, PhoneEvent, PhoneGrants, PhoneLease, PhoneRequest,
+};
 
 #[cfg(any(windows, target_os = "linux"))]
 pub use host::{AdminJob, AdminOperation, IntegrationServer, PairingGate, PairingState};

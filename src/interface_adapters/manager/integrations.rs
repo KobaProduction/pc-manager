@@ -14,6 +14,9 @@ mod feedback;
 mod fields;
 #[path = "integrations/panel.rs"]
 mod panel;
+#[cfg(windows)]
+#[path = "integrations/phones.rs"]
+mod phones;
 #[cfg(test)]
 #[path = "integrations/tests.rs"]
 mod tests;
@@ -52,10 +55,14 @@ pub struct Integrations {
     mcp_port: Option<String>,
     dialog: Option<Dialog>,
     mcp_receipt: Option<String>,
+    #[cfg(windows)]
+    phone_edit: Option<phones::Edit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RequestScope {
+    #[cfg(windows)]
+    Phone,
     Page(Section),
     Port(Section),
     Dialog(Section),
@@ -117,6 +124,8 @@ impl Integrations {
             mcp_port: None,
             dialog: None,
             mcp_receipt: None,
+            #[cfg(windows)]
+            phone_edit: None,
         }
     }
 

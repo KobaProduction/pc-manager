@@ -78,7 +78,7 @@ impl Summary {
                     .text("Android pairing", "Подключение Android")
                     .to_owned(),
             )
-        } else if record.kind == b"com.xiaomi.mi_connect_service:externaltype" {
+        } else if record.is_xiaomi_connection() {
             (
                 locale.text("Xiaomi connection record", "Запись подключения Xiaomi"),
                 String::new(),

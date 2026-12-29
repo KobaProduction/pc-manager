@@ -1,4 +1,4 @@
-use super::{Action, LocalDesktop, Output, PhoneEvent, phone};
+use super::{Action, LocalDesktop, Output, phone};
 use phone_protocol::video::ScreenEncoder;
 use std::{
     io,
@@ -17,7 +17,7 @@ pub(super) async fn publish(
     mut active: watch::Receiver<bool>,
     video: mpsc::Sender<Arc<[u8]>>,
     keyframe: Arc<AtomicBool>,
-    events: mpsc::Sender<PhoneEvent>,
+    events: watch::Sender<bool>,
     desktop: impl LocalDesktop,
 ) -> io::Result<()> {
     let mut timer = interval(Duration::from_secs_f64(1.0 / 30.0));
@@ -52,14 +52,14 @@ struct Capture<D> {
     encoder: Option<ScreenEncoder>,
     desktop: D,
     force: bool,
-    events: mpsc::Sender<PhoneEvent>,
+    events: watch::Sender<bool>,
 }
 impl<D: LocalDesktop> Capture<D> {
     fn new(
         encoder: Option<ScreenEncoder>,
         desktop: D,
         force: bool,
-        events: mpsc::Sender<PhoneEvent>,
+        events: watch::Sender<bool>,
     ) -> Self {
         Self {
             encoder,

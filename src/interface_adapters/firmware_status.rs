@@ -39,6 +39,10 @@ fn policy_labels(issue: FirmwareIssue) -> (&'static str, &'static str) {
         FirmwareIssue::ChargePolicyMissing => CHARGE_POLICY_MISSING,
         FirmwareIssue::ChargePolicyUnreadable => CHARGE_POLICY_UNREADABLE,
         FirmwareIssue::ChargePolicyMismatch => CHARGE_POLICY_MISMATCH,
+        FirmwareIssue::ChargingPastLimit => (
+            "Charging continues despite the 80% limit.",
+            "Зарядка продолжается при включённом ограничении 80%.",
+        ),
         _ => (
             "Could not read BIOS settings",
             "Не удалось прочитать параметры BIOS",

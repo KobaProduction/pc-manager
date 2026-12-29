@@ -15,6 +15,10 @@ public final class MainActivity extends NativeActivity {
     static { System.loadLibrary("pc_manager_android"); }
     private native boolean pair(String address, String value, boolean password);
     private native void control(int action);
+    private native boolean resumeDevice(String address, String id, String key);
+    TrustedComputers trusted;
+    private TrustedComputers.Computer restoring;
+    private String address;
 
     private Dialog home;
     private RemotePanel remote;
@@ -53,6 +57,7 @@ public final class MainActivity extends NativeActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         preferences=getSharedPreferences("client", MODE_PRIVATE);
         configureLocale();
+        trusted = new TrustedComputers(this);
         remote = new RemotePanel(this);
         nfc=NfcAdapter.getDefaultAdapter(this);
         discovery=new Discovery(this, this::devicesChanged);
@@ -130,6 +135,14 @@ public final class MainActivity extends NativeActivity {
         if (form != null || settings || connecting || connected) return;
         offerTag = false;
         page.message(0);
+        if (pc != null && pc.nfc()) {
+            for (TrustedComputers.Computer saved : trusted.devices()) {
+                if (saved.id.equals(pc.id)) {
+                    page.savedDialog(saved, pc.ip);
+                    return;
+                }
+            }
+        }
         form = new ConnectionDialog(this, pc, qr);
         form.open(ready);
     }
@@ -150,11 +163,42 @@ public final class MainActivity extends NativeActivity {
             form.message(R.string.invalid);
             return;
         }
+        address = ip;
         connecting = true;
         form.busy(true);
         refresh();
     }
 
+    public void rememberDevice(String pc, String name, String id, String key) {
+        trusted.save(pc, name, id, key, address);
+    }
+    public void saveFailed(int ignored) {
+        if (page != null) Toast.makeText(localized, R.string.save_failed, Toast.LENGTH_LONG).show();
+    }
+    void savedChanged() {
+        if (page != null) page.devices();
+    }
+    void restore(TrustedComputers.Computer pc, String ip) {
+        if (!ready || connecting || connected || form != null || settings) return;
+        restoring = pc;
+        connecting = true;
+        address = ip;
+        page.message(R.string.connecting_saved);
+        refresh();
+        trusted.resume(pc, ip);
+    }
+    void startSaved(TrustedComputers.Computer pc, String ip, String data) {
+        if (restoring != pc || page == null || !connecting) return;
+        if (data.length() != 96 || !resumeDevice(ip, data.substring(0,32), data.substring(32)))
+            savedError(pc);
+    }
+    void savedError(TrustedComputers.Computer pc) {
+        if (page == null || pc != restoring) return;
+        restoring = null;
+        connecting = false;
+        page.message(R.string.access_removed);
+        refresh();
+    }
     public void remoteUi(int action) {
         if (connected && !isDestroyed() && !isFinishing()) remote.handle(action);
     }
@@ -172,11 +216,15 @@ public final class MainActivity extends NativeActivity {
         connected = status == 1;
         if (connected) {
             if (form != null) form.remember();
+            if (restoring != null) trusted.connected(restoring, address);
+            restoring = null;
             dismissForm();
             tag = null;
             home.dismiss();
             remote.start();
         } else {
+            boolean saved = restoring != null;
+            restoring = null;
             remote.stop();
             if (!home.isShowing() && foreground) home.show();
             int error = status == 2 ? R.string.unreachable : status == 3 ? R.string.disconnected
@@ -184,7 +232,7 @@ public final class MainActivity extends NativeActivity {
             if (form != null) {
                 form.busy(false);
                 form.message(error);
-            } else page.message(error);
+            } else page.message(saved && status == 4 ? R.string.access_removed : error);
         }
         refresh();
     }

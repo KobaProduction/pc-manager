@@ -107,3 +107,23 @@ fn escape_only_dismisses_unchanged_forms() {
     render(&context, &mut panel, vec![escape(true)]);
     assert!(panel.form.is_none());
 }
+
+#[cfg(windows)]
+#[test]
+fn phone_import_follows_tag_changes_without_writing_or_rotating_on_field_events() {
+    use domain::nfc::pairing::Setup;
+    let mut panel = NfcPanel::new(Client::disconnected());
+    let mut state = self::panel().state;
+    panel.observe(state.clone());
+    let Ok(Setup::Pending(_, request)) = &panel.pairing else {
+        panic!("no default record");
+    };
+    let imported = request.content.clone();
+    assert!(!panel.busy() && panel.status.is_none() && panel.state.content.is_empty());
+    state.field = Some(true);
+    panel.observe(state.clone());
+    assert!(matches!(&panel.pairing, Ok(Setup::Pending(_, next)) if next.content == imported));
+    state.content = imported;
+    panel.observe(state);
+    assert!(matches!(panel.pairing, Ok(Setup::Ready)));
+}

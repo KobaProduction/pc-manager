@@ -68,6 +68,15 @@ impl Manager {
         };
         let addresses = integrations.phone_addresses();
         self.phone.show(ui, self.locale, &addresses, channel);
+        integrations.phones(ui, self.locale);
+        self.phone_nfc(ui);
+    }
+    fn phone_nfc(&mut self, ui: &mut Ui) {
+        if self.phone.worker.is_none()
+            && let Some(nfc) = &mut self.nfc
+        {
+            nfc.phone_card(ui, self.locale);
+        }
     }
 }
 
@@ -102,7 +111,7 @@ impl Panel {
         page_header(ui, locale.text("Phone", "Телефон"), |_| {});
         ui.add_space(12.);
         device_card(ui, |ui| {
-            ui.strong(locale.text("Remote control", "Удалённое управление"));
+            ui.strong(locale.text("Add device", "Добавить устройство"));
             ui.label(locale.text(
                 "Open Koba PC Manager on Android on the same local network.",
                 "Откройте Koba PC Manager на Android в той же локальной сети.",
@@ -163,7 +172,7 @@ impl Panel {
     }
     fn method(&mut self, ui: &mut Ui, l: Locale) -> bool {
         ui.horizontal(|ui| {
-            let code = l.text("One-time code", "Разовый код");
+            let code = l.text("Code and QR", "Код и QR");
             let password = l.text("Password", "Пароль");
             ui.selectable_value(&mut self.mode, Method::Code, code);
             ui.selectable_value(&mut self.mode, Method::Password, password);
@@ -172,15 +181,14 @@ impl Panel {
             return self.password_input(ui, l);
         }
         self.password.clear();
-        ui.weak(l.text(
-            "To pair by touch, add the PC Manager record in Device → NFC.",
-            "Для подключения касанием добавьте запись PC Manager в «Устройство → NFC».",
-        ));
         ui.button(l.text("Create code and QR", "Создать код и QR"))
             .clicked()
     }
     fn password_input(&mut self, ui: &mut Ui, l: Locale) -> bool {
-        ui.weak(l.text("Access remains enabled while the manager runs. Reconnect by IP after pairing. Idle timeout 1 hour.","Доступ действует, пока открыт менеджер. Повторный вход по IP. Ожидание до часа."));
+        ui.weak(l.text(
+            "Enter the same password on the phone for initial pairing.",
+            "Для первого подключения введите этот же пароль на телефоне.",
+        ));
         ui.add(
             egui::TextEdit::singleline(&mut self.password)
                 .password(true)
@@ -192,7 +200,7 @@ impl Panel {
             && !self.password.chars().any(char::is_control);
         ui.add_enabled(
             valid,
-            egui::Button::new(l.text("Enable access", "Включить доступ")),
+            egui::Button::new(l.text("Start pairing", "Начать сопряжение")),
         )
         .clicked()
     }
@@ -208,6 +216,7 @@ impl Panel {
                 });
         });
         self.permissions(ui, l);
+        ui.add_space(8.);
     }
     fn permissions(&mut self, ui: &mut Ui, l: Locale) {
         ui.checkbox(
@@ -224,22 +233,21 @@ impl Panel {
                 "Разрешить сон и выключение компьютера",
             ),
         );
-        ui.weak(l.text("Anyone with the code can control the mouse and keyboard. Only share it with your phone.",
-            "Код даёт управление мышью и клавиатурой. Вводите его только на своём телефоне."));
-        ui.add_space(8.);
+        ui.weak(l.text(
+            "Paired devices can reconnect until you revoke access.",
+            "Устройство сможет подключаться без кода, пока вы не отзовёте доступ.",
+        ));
     }
     fn message(l: Locale, event: &PhoneEvent) -> &'static str {
         match event {
-            PhoneEvent::TooManyAttempts => l.text(
-                "Too many attempts. Start again.",
-                "Попытки исчерпаны. Начните заново.",
+            PhoneEvent::TooManyAttempts => l.text("Too many attempts.", "Попытки исчерпаны."),
+            PhoneEvent::Expired => l.text("Pairing timed out.", "Время сопряжения истекло."),
+            PhoneEvent::Busy => l.text("Pairing in progress.", "Уже идёт сопряжение."),
+            PhoneEvent::Saved => l.text("Phone saved", "Телефон сохранён"),
+            PhoneEvent::UpdateRequired => l.text(
+                "Update PC Manager on your phone to pair.",
+                "Для сопряжения обновите PC Manager на телефоне.",
             ),
-            PhoneEvent::Expired => l.text(
-                "Access expired. Start again.",
-                "Время истекло. Начните заново.",
-            ),
-            PhoneEvent::Busy => l.text("Another session is active.", "Уже есть активный сеанс."),
-            PhoneEvent::Closed => l.text("Phone disconnected.", "Телефон отключён."),
             _ => l.text(
                 "Connection failed. Check the network and try again.",
                 "Ошибка подключения. Проверьте сеть и повторите попытку.",
@@ -271,14 +279,13 @@ impl Panel {
             Some(PhoneEvent::Listening(pin)) => self.invitation(ui, l, pin),
             Some(PhoneEvent::Approval(peer, number)) => self.confirm(ui, l, *peer, *number),
             Some(PhoneEvent::Waiting) => self.waiting(ui, l),
-            Some(PhoneEvent::Connected(peer)) => self.connected(ui, l, *peer),
             _ => {
                 ui.spinner();
             }
         }
         self.hint(ui, l);
         if ui
-            .button(l.text("Stop access", "Остановить доступ"))
+            .button(l.text("Cancel pairing", "Отменить сопряжение"))
             .clicked()
         {
             self.stop();
@@ -291,6 +298,9 @@ impl Panel {
             "Подтвердите, только если на телефоне то же число",
         ));
         ui.heading(format!("{number:06}"));
+        self.confirm_button(ui, l);
+    }
+    fn confirm_button(&mut self, ui: &mut Ui, l: Locale) {
         if ui
             .button(l.text("Confirm connection", "Подтвердить подключение"))
             .clicked()
@@ -320,28 +330,10 @@ impl Panel {
             let label = l.text("Attempts left", "Осталось попыток");
             ui.label(format!("{label} {left}"));
         }
-        if self.mode == Method::Password {
-            ui.weak(l.text(
-                "Access continues on other pages. Stop it here.",
-                "Доступ активен и в других разделах. Остановить его можно здесь.",
-            ));
-        } else {
-            ui.weak(l.text(
-                "Leaving this page ends access. Session limit 1 hour.",
-                "При уходе из раздела доступ закроется. Сеанс до часа.",
-            ));
-        }
-    }
-    fn connected(&self, ui: &mut Ui, l: Locale, peer: Ipv4Addr) {
-        ui.strong(format!("{}   {peer}", l.text("Connected", "Подключено")));
-        if self.grants.power {
-            ui.label(l.text("Sleep and shutdown allowed", "Сон и выключение разрешены"));
-        }
-        ui.label(if self.grants.screen {
-            l.text("Mouse, keyboard and screen", "Мышь, клавиатура и экран")
-        } else {
-            l.text("Mouse and keyboard", "Мышь и клавиатура")
-        });
+        ui.weak(l.text(
+            "After pairing, reconnect from My computers on Android.",
+            "После сопряжения подключайтесь из раздела «Мои компьютеры» на Android.",
+        ));
     }
 
     fn receive(&mut self) {
@@ -362,7 +354,6 @@ impl Panel {
             PhoneEvent::Listening(code) => {
                 self.qr = self.address.and_then(|ip| invitation_qr(ip, code));
             }
-            PhoneEvent::Connected(_) => self.direct_only = true,
             PhoneEvent::Waiting | PhoneEvent::Approval(..) => {}
             _ => {
                 self.worker = None;

@@ -10,10 +10,10 @@ import java.util.*;
 final class Discovery {
     static final String TYPE="_koba-phone._tcp.";
     static final class Computer {
-        final String name,ip,auth;
+        final String name,ip,auth,id;
         final boolean password;
         boolean nfc(){return auth.startsWith("nfc-");}
-        Computer(String label,String address,String mode){name=label;ip=address;auth=mode;password="password".equals(mode);}
+        Computer(String label,String address,String mode,String id){this.id=id;name=label;ip=address;auth=mode;password="password".equals(mode);}
     }
     private final NsdManager nsd;
     private final Runnable changed;
@@ -104,10 +104,14 @@ final class Discovery {
     private static Computer parse(NsdServiceInfo info){
         InetAddress host=info.getHost();
         String auth=attr(info,"auth");
-        if(!(host instanceof Inet4Address) || !host.isSiteLocalAddress() || info.getPort()!=9173 ||
-           !"2".equals(attr(info,"v")) || !("code".equals(auth)||"password".equals(auth)||auth.matches("nfc-[0-9a-f]{16}")))return null;
+        String id=attr(info,"id");
+        boolean trusted="trusted".equals(auth);
+        if(!(host instanceof Inet4Address) || !host.isSiteLocalAddress() || info.getPort()!=(trusted?9174:9173)
+            || !"2".equals(attr(info,"v"))) return null;
+        if(trusted ? !id.matches("[0-9a-f]{64}") :
+            !("code".equals(auth)||"password".equals(auth)||auth.matches("nfc-[0-9a-f]{16}"))) return null;
         String label=attr(info,"name").replaceAll("[\\p{C}]","").trim();
         if(label.length()>48)label=label.substring(0,48);
-        return new Computer(label.isEmpty()?"PC":label,host.getHostAddress(),auth);
+        return new Computer(label.isEmpty()?"PC":label,host.getHostAddress(),auth,id);
     }
 }

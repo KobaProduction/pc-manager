@@ -95,6 +95,8 @@ async fn probe(mode: &OsStr, pid: &OsStr, manifest: &Path) -> io::Result<()> {
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
+        // Keep a worker available across the ten-second guard interval, including timer jitter.
+        .thread_keep_alive(Duration::from_mins(1))
         .enable_all()
         .build()
 }
@@ -201,19 +203,44 @@ async fn maintain_charge(
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
-        let Ok(guard) = Arc::clone(&slot).try_lock_owned() else {
-            continue;
-        };
+        // Join the same FIFO as mutations so periodic reads cannot starve the cutoff check.
+        let guard = Arc::clone(&slot).lock_owned().await;
         let worker = Arc::clone(&authority);
         tokio::task::spawn_blocking(move || {
             let _slot = guard;
-            if let Ok(mut authority) = worker.try_lock() {
-                authority.maintain(true);
-            }
+            check_charge(&worker)
         })
         .await
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other)??;
     }
+}
+
+fn check_charge(worker: &Authority) -> io::Result<()> {
+    // Report a poisoned authority to SCM instead of silently abandoning the guard.
+    let mut authority = worker
+        .lock()
+        .map_err(|_| io::Error::other("machine policy is unavailable"))?;
+    authority.maintain(true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn poisoned_policy_stops_the_guard_for_service_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = policy::Authority::open(
+        dir.path().to_owned(),
+        NativeFirmware,
+        NativeBattery::default(),
+    )
+    .unwrap();
+    let owner = Arc::new(Mutex::new(policy));
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = owner.lock().unwrap();
+        panic!("simulated firmware worker failure")
+    });
+    let guard = maintain_charge(owner, Arc::default());
+    let result = tokio::time::timeout(Duration::from_secs(3), guard).await;
+    assert!(matches!(result, Ok(Err(_))));
 }
 
 fn accepted_controls(state: ServiceState) -> ServiceControlAccept {

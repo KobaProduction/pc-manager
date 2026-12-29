@@ -1,4 +1,5 @@
 pub mod ndef;
+pub mod pairing;
 pub mod type5;
 
 use ndef::{Record, decode, encode};

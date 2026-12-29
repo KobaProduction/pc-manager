@@ -29,6 +29,7 @@ pub struct Grants {
 }
 
 pub struct Endpoint {
+    pub registration: Option<String>,
     pub grants: Grants,
     pub comparison: u32,
     pub send: mpsc::Sender<Message>,
@@ -79,7 +80,18 @@ impl Endpoint {
     /// # Errors
     /// Fails if authentication, SDP negotiation, ICE or DTLS fails.
     pub async fn connect(stream: TcpStream, pin: &str, grant: Option<Grants>) -> io::Result<Self> {
-        let peer = Box::pin(Peer::negotiate(stream, pin, grant)).await?;
+        Self::connect_named(stream, pin, grant, None).await
+    }
+
+    /// # Errors
+    /// Returns authentication or negotiation failures before enabling control.
+    pub async fn connect_named(
+        stream: TcpStream,
+        pin: &str,
+        grant: Option<Grants>,
+        name: Option<&str>,
+    ) -> io::Result<Self> {
+        let peer = Box::pin(Peer::negotiate(stream, pin, grant, name)).await?;
         let (ready, wait) = oneshot::channel();
         let endpoint = Self::launch(peer, ready);
         wait.await.map_err(|_| invalid("channel"))?;
@@ -91,23 +103,23 @@ impl Endpoint {
         let (incoming, receive) = mpsc::channel(128);
         let (transmit, video) = mpsc::channel(1);
         let (decoded, frames) = mpsc::channel(3);
-        let (grants, comparison) = (peer.grants, peer.comparison);
         let mut pipes = Pipes::new(ready, commands, incoming, video, decoded);
         let keyframe = pipes.keyframe.clone();
-        let worker = tokio::spawn(async move { peer.run(&mut pipes).await });
         Self {
-            grants,
-            comparison,
+            grants: peer.grants,
+            registration: peer.registration.take(),
+            comparison: peer.comparison,
             send,
             receive,
             frames,
             transmit,
             keyframe,
-            worker,
+            worker: tokio::spawn(async move { peer.run(&mut pipes).await }),
         }
     }
 }
 pub(super) struct Peer {
+    pub(super) registration: Option<String>,
     pub(super) rtc: Rtc,
     socket: UdpSocket,
     remote: IpAddr,
@@ -125,6 +137,7 @@ impl Peer {
             rtc,
             socket,
             remote,
+            registration: None,
             lease: None,
             video: None,
             grants: Grants::default(),
@@ -264,5 +277,43 @@ fn validate(event: &Event) -> io::Result<()> {
         | Event::ChannelClose(_) => Err(io::ErrorKind::UnexpectedEof.into()),
         Event::ChannelData(_) => Err(invalid("unexpected track")),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{net::Ipv4Addr, time::Duration};
+    use tokio::{net::TcpListener, time::timeout};
+
+    #[tokio::test]
+    async fn phone_starts_data_only_ice_without_an_incoming_packet() {
+        let (pc, phone) = streams().await;
+        let code = crate::invitation().unwrap();
+        let pin = code.clone();
+        let server = Peer::negotiate(pc, &pin, Some(Grants::default()), None);
+        // Keep the offerer silent after SDP negotiation, as behind a NAT.
+        let client = tokio::spawn(async move { Endpoint::connect(phone, &code, None).await });
+        let host = timeout(Duration::from_secs(5), Box::pin(server))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut buf = [0; 1500];
+        let first = host.socket.recv_from(&mut buf);
+        let (size, _) = timeout(Duration::from_secs(2), first)
+            .await
+            .unwrap()
+            .unwrap();
+        client.abort();
+        assert!(size >= 20 && buf[4..8] == [0x21, 0x12, 0xa4, 0x42]);
+    }
+
+    async fn streams() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let phone = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (pc, _) = listener.accept().await.unwrap();
+        (pc, phone)
     }
 }

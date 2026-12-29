@@ -27,9 +27,8 @@ import and export actions. Text, URI, telephone and email templates are availabl
 telephone and email create standard URI records. Existing custom/MIME/vendor records
 retain their type, ID and payload when other records are edited. The list supports
 adding, editing/replacing and deleting records. Changes stay in the editor's draft
-until the owner confirms a complete write. It does not implement phone pairing,
-file transfer, screen mirroring, credential cloning, security configuration or
-tag emulation. Factory settings, capability container, protection registers and
+until the owner confirms a complete write. The tag only starts the Android
+pairing flow. The owner still verifies and approves the connection on both devices. Factory settings, capability container, protection registers and
 RF-only counter are outside the write allowlist.
 
 The original message observed on the owner's laptop contains the external record
@@ -40,6 +39,17 @@ touchpad tap as an entry point for its phone-mirroring/file-transfer software
 payload format has not been decoded. Keeping existing records during an add/edit
 operation is a generic preservation rule. The owner may remove this record or
 clear the message by removing its records. No vendor record is protected specially.
+
+## Android pairing
+
+On Windows, Phone and Device share one automatically prepared PC Manager import.
+The built-in template creates a local random 32-byte payload for the Android MIME
+record. No common token ships with the installer. Writing requires the displayed
+confirmation and an idle field. A sole Xiaomi connection record is replaced by
+this shortcut. Other messages keep their records, with PC Manager placed first.
+An existing launch record is moved without generating a new identity. An already
+configured tag needs no write. The editor's separate add action retains all
+records, including Xiaomi. Removal remains effective across restarts.
 
 ## Ownership and command contract
 

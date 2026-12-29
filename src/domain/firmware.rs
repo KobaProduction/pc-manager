@@ -25,6 +25,7 @@ pub enum FirmwareIssue {
     ChargePolicyMissing,
     ChargePolicyUnreadable,
     ChargePolicyMismatch,
+    ChargingPastLimit,
 }
 
 impl crate::DeviceSnapshot {
@@ -45,6 +46,18 @@ impl crate::DeviceSnapshot {
         issue(&self.charge_limit)
             .or_else(|| issue(&self.performance))
             .or(self.firmware_warning)
+            .or_else(|| self.cutoff_warning())
+    }
+
+    fn cutoff_warning(&self) -> Option<FirmwareIssue> {
+        let Observation::Ready(ChargeLimit::Protection80) = self.charge_limit else {
+            return None;
+        };
+        let Observation::Ready(battery) = &self.telemetry else {
+            return None;
+        };
+        crate::charge_reset_policy::charging_above_protection_limit(battery)
+            .then_some(FirmwareIssue::ChargingPastLimit)
     }
 }
 

@@ -6,7 +6,7 @@
     <string name="nearby">Nearby devices</string>
     <string name="refresh">Search again</string>
     <string name="searching">Looking for computers…</string>
-    <string name="search_info">On your PC, open Phone and create a code or enable password access.</string>
+    <string name="search_info">To pair a new device, open Phone on your PC and choose a code or password.</string>
     <string name="no_devices">No computers found</string>
     <string name="network_hint">Check that both devices are on the same Wi-Fi network.</string>
     <string name="nfc_wait">Tag read. Looking for the PC…</string>
@@ -30,7 +30,7 @@
     <string name="check_number">Only confirm on the PC if the numbers match.</string>
     <string name="code">Code</string>
     <string name="password">Password</string>
-    <string name="pin">One-time code</string>
+    <string name="pin">Pairing code</string>
     <string name="pin_hint">10 digits</string>
     <string name="password_hint">At least 12 characters</string>
     <string name="ip">Computer IP address</string>
@@ -102,4 +102,11 @@
     <string name="power_warning">This will end the remote session. Save your work first.</string>
     <string name="apply_sizes">Apply</string>
     <string name="remote_no_audio">Audio output unavailable</string>
+    <string name="saved_pcs">My computers</string>
+    <string name="last_address">Last address</string>
+    <string name="forget">Forget</string>
+    <string name="forget_hint">Remove the saved key from this phone? To revoke access, remove this phone on the computer too.</string>
+    <string name="save_failed">Could not save this computer. Pair again to reconnect.</string>
+    <string name="connecting_saved">Reconnecting…</string>
+    <string name="access_removed">Access denied or key unavailable. Pair again.</string>
 </resources>

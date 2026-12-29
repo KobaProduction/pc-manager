@@ -6,6 +6,8 @@ fn admin_state() -> AdminState {
     AdminState {
         settings: domain::integrations::IntegrationSettings::default(),
         addresses: Vec::new(),
+        #[cfg(windows)]
+        phones: Vec::new(),
         home_assistant_ready: true,
         home_assistant_activity: std::collections::BTreeMap::new(),
         mcp_ready: true,

@@ -18,6 +18,11 @@ pub struct Record {
 const PAIRING_MIME: &[u8] = b"application/vnd.kobaproduction.pcmanager";
 impl Record {
     #[must_use]
+    pub fn is_xiaomi_connection(&self) -> bool {
+        self.tnf == 4 && self.kind == b"com.xiaomi.mi_connect_service:externaltype"
+    }
+
+    #[must_use]
     pub fn phone(nonce: &[u8; 32]) -> Self {
         Self {
             tnf: 2,
