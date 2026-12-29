@@ -17,7 +17,13 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends NativeActivity {
     static { System.loadLibrary("pc_manager_android"); }
     private native boolean pair(String address, String value, boolean password);
-    private native void control(int action);
+    private int attempt;
+    private String pendingComputer;
+    private native boolean stored(int generation);
+    private native boolean confirm(int number, int generation);
+    boolean confirm(int number) { return confirm(number, attempt); }
+    private native void control(int action, int generation);
+    private void control(int action) { control(action, attempt); }
     private native boolean resumeDevice(String address, String id, String key);
     TrustedComputers trusted;
     private TrustedComputers.Computer restoring;
@@ -34,7 +40,6 @@ public final class MainActivity extends NativeActivity {
     private boolean foreground, ready, connected, connecting, settings;
     Context localized;
     private ConnectionDialog form;
-    private boolean offerTag;
     private boolean ru;
     String tag;
     private NfcAdapter nfc;
@@ -107,6 +112,7 @@ public final class MainActivity extends NativeActivity {
     }
 
     void settings(boolean open) {
+        if (open) clearTap();
         settings = open;
         padDraft = open ? new TouchpadSettings.Draft(preferences) : null;
         rebuild();
@@ -120,41 +126,54 @@ public final class MainActivity extends NativeActivity {
         rebuild();
     }
 
-    boolean matches(Discovery.Computer pc) {
-        return tag != null && pc.auth.equals("nfc-" + tag.substring(4, 20));
-    }
-
     private void devicesChanged() {
         if (page == null) return;
         page.devices();
-        if (!offerTag || !foreground || settings || form != null || connecting || connected) return;
-        for (Discovery.Computer pc : discovery.devices()) {
-            if (matches(pc)) {
-                open(pc, null);
-                return;
-            }
-        }
+        if (!waitingForTap() || !foreground || !ready || settings || form != null || connecting || connected) return;
+        page.selectTag();
     }
 
-    void open(Discovery.Computer pc, String qr) {
+    void select(PhoneService.Listing item, TrustedComputers.Computer saved) {
+        showForm(item, null, saved);
+    }
+
+    void pairAgain(PhoneService.Computer pc) {
+        if (connecting || connected || pc == null) return;
+        dismissForm();
+        PhoneService.Listing item = new PhoneService.Listing();
+        item.pairing = pc;
+        select(item, null);
+    }
+
+    void openManual(String qr) {
+        showForm(null, qr, null);
+    }
+
+    private void showForm(PhoneService.Listing item, String qr, TrustedComputers.Computer saved) {
         if (form != null || settings || connecting || connected) return;
-        offerTag = false;
+        clearTap();
         page.message(0);
-        if (pc != null && pc.nfc()) {
-            for (TrustedComputers.Computer saved : trusted.devices()) {
-                if (saved.id.equals(pc.id)) {
-                    page.savedDialog(saved, pc.ip);
-                    return;
-                }
-            }
-        }
-        form = new ConnectionDialog(this, pc, qr);
+        form = new ConnectionDialog(this, item, qr, saved);
         form.open(ready);
+        refresh();
     }
 
     void closeForm() {
-        if (connecting) control(0);
+        if (connecting) {
+            control(0);
+            finishStorage(false);
+            attempt++;
+        }
+        connecting = false;
+        restoring = null;
         dismissForm();
+        clearTap();
+        page.beginSearch();
+        refresh();
+    }
+    boolean waitingForTap() { return tag != null; }
+    void clearTap() {
+        tag = null;
     }
 
     private void dismissForm() {
@@ -164,6 +183,7 @@ public final class MainActivity extends NativeActivity {
 
     void connect(String ip, String key, boolean password) {
         if (!ready || connecting || connected || form == null) return;
+        attempt++;
         if (!pair(ip, key, password)) {
             form.message(R.string.invalid);
             return;
@@ -174,53 +194,74 @@ public final class MainActivity extends NativeActivity {
         refresh();
     }
 
-    public void rememberDevice(String pc, String name, String id, String key) {
-        trusted.save(pc, name, id, key, address);
+    public void rememberDevice(int generation, String pc, String name, String id, String key) {
+        if (generation != attempt || !connecting || page == null) return;
+        pendingComputer = pc;
+        trusted.stage(generation, pc, name, id, key, address);
     }
-    public void saveFailed(int ignored) {
-        if (page != null) Toast.makeText(localized, R.string.save_failed, Toast.LENGTH_LONG).show();
+    void staged(int generation) {
+        if (generation != attempt || !connecting || page == null) return;
+        if (!stored(generation)) saveFailed(generation, 0);
+    }
+    private void finishStorage(boolean accepted) {
+        if (pendingComputer == null) return;
+        trusted.finish(attempt, pendingComputer, accepted);
+        pendingComputer = null;
+    }
+    public void saveFailed(int generation, int ignored) {
+        if (generation != attempt || page == null) return;
+        if (connecting) closeForm();
+        Toast.makeText(localized, R.string.save_failed, Toast.LENGTH_LONG).show();
     }
     void savedChanged() {
         if (page != null) page.devices();
     }
     void restore(TrustedComputers.Computer pc, String ip) {
-        if (!ready || connecting || connected || form != null || settings) return;
+        if (!ready || connecting || connected || form == null || settings) return;
+        attempt++;
         restoring = pc;
         connecting = true;
         address = ip;
-        page.message(R.string.connecting_saved);
+        form.busy(true);
         refresh();
-        trusted.resume(pc, ip);
+        trusted.resume(attempt, pc, ip);
     }
-    void startSaved(TrustedComputers.Computer pc, String ip, String data) {
-        if (restoring != pc || page == null || !connecting) return;
+    void startSaved(int generation, TrustedComputers.Computer pc, String ip, String data) {
+        if (generation != attempt || restoring != pc || page == null || !connecting) return;
         if (data.length() != 96 || !resumeDevice(ip, data.substring(0,32), data.substring(32)))
-            savedError(pc);
+            savedError(generation, pc);
     }
-    void savedError(TrustedComputers.Computer pc) {
-        if (page == null || pc != restoring) return;
+    void savedError(int generation, TrustedComputers.Computer pc) {
+        if (generation != attempt || page == null || pc != restoring) return;
         restoring = null;
         connecting = false;
-        page.message(R.string.access_removed);
+        if (form != null) {
+            form.busy(false);
+            form.message(R.string.access_removed);
+        }
         refresh();
     }
-    public void remoteUi(int action) {
+    public void remoteUi(int generation, int action) {
+        if (generation != attempt) return;
         if (connected && !isDestroyed() && !isFinishing()) remote.handle(action);
     }
 
     // Only the Rust session can report successful authentication.
-    public void linkStatus(int status) {
+    public void linkStatus(int generation, int status) {
+        if (generation != attempt) return;
         if (isFinishing() || isDestroyed() || page == null) return;
         if (status >= 100) {
             if (form != null) form.compare(status - 100);
             return;
         }
-        if (!ready) control(ru ? 2 : 1);
+        boolean first = !ready;
+        if (first) control(ru ? 2 : 1);
         ready = true;
         connecting = false;
         connected = status == 1;
+        finishStorage(connected);
         if (connected) {
-            if (form != null) form.remember();
+            if (form != null && restoring == null) form.remember();
             if (restoring != null) trusted.connected(restoring, address);
             restoring = null;
             dismissForm();
@@ -236,10 +277,11 @@ public final class MainActivity extends NativeActivity {
                 : status == 4 ? R.string.rejected : 0;
             if (form != null) {
                 form.busy(false);
-                form.message(error);
+                form.message(saved && status == 4 ? R.string.access_removed : error);
             } else if (error != 0) page.message(saved && status == 4 ? R.string.access_removed : error);
         }
         refresh();
+        if (first) devicesChanged();
     }
     @Override public void onResume() {
         super.onResume();
@@ -256,6 +298,7 @@ public final class MainActivity extends NativeActivity {
         super.onPause();
     }
     @Override public void onDestroy() {
+        finishStorage(false);
         remote.stop();
         dismissForm();
         if(page!=null) page.dispose();
@@ -271,7 +314,7 @@ public final class MainActivity extends NativeActivity {
         if(active && (tag!=null || preferences.getBoolean("discover",true))) discovery.start();
         else discovery.stop();
         if (nfc == null) return;
-        boolean enable = active && preferences.getBoolean("nfc", true);
+        boolean enable = active && form == null && preferences.getBoolean("nfc", true);
         if (enable == readerEnabled) return;
         try {
             if (enable) {
@@ -296,21 +339,23 @@ public final class MainActivity extends NativeActivity {
     @SuppressWarnings("deprecation")
     private void handleTag(Intent intent) {
         if (!NfcAdapter.ACTION_NDEF_DISCOVERED.equals(intent.getAction())
-            || connected || connecting || form != null || page == null) return;
+            || connected || connecting || page == null) return;
         try {
             Parcelable source = intent.getParcelableExtra(NfcAdapter.EXTRA_TAG);
             Parcelable[] data = intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES);
             if (settings) settings(false);
             readTag(source instanceof Tag ? (Tag)source : null, data);
         } catch (RuntimeException malformed) {
+            clearTap();
+            refresh();
             page.message(R.string.nfc_unreadable);
         }
     }
 
     private void readTag(Tag source, Parcelable[] data) {
-        if (page == null || settings || connecting || connected || form != null || readingTag) return;
-        offerTag = false;
-        tag = null;
+        if (page == null || settings || connecting || connected || readingTag || form != null) return;
+        clearTap();
+        refresh();
         readingTag = true;
         page.message(0);
         tagReader.execute(() -> {
@@ -323,7 +368,6 @@ public final class MainActivity extends NativeActivity {
         readingTag = false;
         if (page == null || settings || connecting || connected || form != null) return;
         tag = result.token;
-        offerTag = tag != null;
         switch (result.status) {
             case MISSING: page.message(R.string.bad_tag); break;
             case INVALID: page.message(R.string.nfc_invalid); break;
@@ -332,6 +376,7 @@ public final class MainActivity extends NativeActivity {
             case READY: page.message(0); break;
         }
         refresh();
+        if (!waitingForTap()) return;
         page.beginSearch();
         devicesChanged();
     }
@@ -350,7 +395,7 @@ public final class MainActivity extends NativeActivity {
         if(scanner!=null) scanner.close();
         scanner=new Scanner(this, value -> {
             if(value==null) page.message(R.string.camera_error);
-            else open(null,value);
+            else openManual(value);
         });
         scanner.open();
     }

@@ -11,20 +11,28 @@ async fn main() -> io::Result<()> {
     println!("Waiting on loopback");
     let (stream, _) = timeout(Duration::from_mins(5), listener.accept()).await??;
     drop(listener);
-    let grants = phone_protocol::Grants {
-        screen: true,
-        power: true,
-    };
+    let grants = permissions();
     let mut peer = timeout(
         Duration::from_secs(15),
         Endpoint::connect(stream, "1234567890", Some(grants)),
     )
     .await??;
-    issue_ticket(&peer).await?;
+    issue_ticket(&mut peer).await?;
     println!("paired");
     serve(&mut peer, &image).await
 }
 
+fn permissions() -> phone_protocol::Grants {
+    phone_protocol::Grants {
+        controls: phone_protocol::Controls {
+            input: true,
+            media: true,
+            slides: true,
+        },
+        screen: true,
+        power: true,
+    }
+}
 fn frame_timer() -> tokio::time::Interval {
     let mut timer = tokio::time::interval(Duration::from_millis(34));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -116,7 +124,7 @@ fn pattern() -> Vec<u8> {
     pixels
 }
 
-async fn issue_ticket(peer: &Endpoint) -> io::Result<()> {
+async fn issue_ticket(peer: &mut Endpoint) -> io::Result<()> {
     peer.send
         .send(Message::Paired(phone_protocol::Ticket {
             computer: "12".repeat(32),
@@ -124,6 +132,13 @@ async fn issue_ticket(peer: &Endpoint) -> io::Result<()> {
             id: "34".repeat(16),
             key: "56".repeat(32),
         }))
+        .await
+        .map_err(io::Error::other)?;
+    if peer.receive.recv().await != Some(Message::Stored) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    peer.send
+        .send(Message::Registered)
         .await
         .map_err(io::Error::other)
 }

@@ -17,7 +17,7 @@ pub(super) async fn publish(
     mut active: watch::Receiver<bool>,
     video: mpsc::Sender<Arc<[u8]>>,
     keyframe: Arc<AtomicBool>,
-    events: watch::Sender<bool>,
+    access: &super::Access,
     desktop: impl LocalDesktop,
 ) -> io::Result<()> {
     let mut timer = interval(Duration::from_secs_f64(1.0 / 30.0));
@@ -34,7 +34,7 @@ pub(super) async fn publish(
                 continue;
             };
             let force = keyframe.swap(false, Ordering::AcqRel);
-            let work = Capture::new(encoder, desktop, force, events.clone());
+            let work = Capture::new(encoder, desktop, force, access.clone());
             encoder = work.publish(permit, &active).await?;
         }
     }
@@ -52,20 +52,15 @@ struct Capture<D> {
     encoder: Option<ScreenEncoder>,
     desktop: D,
     force: bool,
-    events: watch::Sender<bool>,
+    access: super::Access,
 }
 impl<D: LocalDesktop> Capture<D> {
-    fn new(
-        encoder: Option<ScreenEncoder>,
-        desktop: D,
-        force: bool,
-        events: watch::Sender<bool>,
-    ) -> Self {
+    fn new(encoder: Option<ScreenEncoder>, desktop: D, force: bool, access: super::Access) -> Self {
         Self {
             encoder,
             desktop,
             force,
-            events,
+            access,
         }
     }
     async fn publish(
@@ -86,14 +81,16 @@ impl<D: LocalDesktop> Capture<D> {
     }
 
     fn run(self) -> io::Result<(ScreenEncoder, Vec<u8>)> {
-        if self.events.is_closed() {
+        if self.access.stream.is_closed() {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let mut codec = match self.encoder {
             Some(value) => value,
             None => ScreenEncoder::new()?,
         };
-        let Output::Frame(frame) = phone::execute(&self.desktop, true, Action::Frame)? else {
+        let Output::Frame(frame) =
+            phone::execute(&self.desktop, self.access.grants, Action::Frame)?
+        else {
             return Err(io::Error::other("screen not available"));
         };
         let bytes = codec.encode(&frame.rgb, frame.size, self.force)?;

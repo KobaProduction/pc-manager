@@ -1,10 +1,6 @@
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
-    <LinearLayout style="@style/Stack" android:id="@+id/saved_group" android:layout_marginBottom="16dp" android:visibility="gone">
-        <TextView style="@style/Label.Title" android:text="@string/saved_pcs" android:accessibilityHeading="true" />
-        <LinearLayout style="@style/Stack" android:id="@+id/saved_devices" />
-    </LinearLayout>
     <LinearLayout style="@style/Row">
-        <TextView style="@style/Label.Title" android:text="@string/nearby" android:accessibilityHeading="true"
+        <TextView style="@style/Label.Title" android:id="@+id/nearby_title" android:text="@string/nearby" android:accessibilityHeading="true"
             android:layout_width="0dp" android:layout_weight="1" />
         <ImageButton style="@style/Tool" android:id="@+id/refresh" android:src="@drawable/ic_refresh"
             android:contentDescription="@string/refresh" />
@@ -20,5 +16,9 @@
         <Button style="@style/Action" android:id="@+id/retry" android:layout_marginTop="12dp"
             android:layout_width="wrap_content" android:background="?android:attr/selectableItemBackground"
             android:textColor="@color/accent" android:visibility="gone" />
+    </LinearLayout>
+    <LinearLayout style="@style/Stack" android:id="@+id/saved_group" android:layout_marginTop="16dp">
+        <TextView style="@style/Label.Title" android:id="@+id/saved_title" android:text="@string/saved_pcs" android:accessibilityHeading="true" />
+        <LinearLayout style="@style/Stack" android:id="@+id/saved_devices" />
     </LinearLayout>
 </merge>

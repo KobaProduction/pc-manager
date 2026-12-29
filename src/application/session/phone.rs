@@ -1,6 +1,61 @@
-//! One temporary user-authorized desktop session. No persistent access.
+//! Authorization policy for pairing and controlling a desktop.
+use self::Action::{
+    Backspace, EndSlides, Enter, MiddleClick, Move, NextSlide, NextTrack, PlayPause, PreviousSlide,
+    PreviousTrack, Primary, Scroll, Secondary, StartSlides, Type,
+};
 use domain::controls::Percent;
 use std::io;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PairingMode {
+    Nearby,
+    Code,
+    Password,
+}
+
+impl PairingMode {
+    #[must_use]
+    pub fn requires_approval(self) -> bool {
+        self == Self::Nearby
+    }
+    #[must_use]
+    pub fn window(self) -> std::time::Duration {
+        match self {
+            Self::Code => std::time::Duration::from_mins(2),
+            Self::Nearby | Self::Password => std::time::Duration::from_hours(1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Controls {
+    pub input: bool,
+    pub media: bool,
+    pub slides: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Permissions {
+    pub controls: Controls,
+    pub power: bool,
+    pub screen: bool,
+}
+
+impl Permissions {
+    #[must_use]
+    pub fn allows(self, action: &Action) -> bool {
+        match action {
+            Action::Check => true,
+            Action::Frame => self.screen,
+            Action::Tap(..) => self.screen && self.controls.input,
+            PreviousTrack | PlayPause | NextTrack | Action::Audio(_) => self.controls.media,
+            PreviousSlide | NextSlide | StartSlides | EndSlides => self.controls.slides,
+            Action::Sleep | Action::Shutdown => self.power,
+            Move(..) | Scroll(_) | Primary | Secondary | MiddleClick | Type(_) | Enter
+            | Backspace => self.controls.input,
+        }
+    }
+}
 
 pub enum Audio {
     Read,
@@ -61,10 +116,16 @@ pub trait Desktop {
 
 /// # Errors
 /// A desktop transition or OS failure invalidates the session.
-pub fn execute(desktop: &impl Desktop, screen: bool, action: Action) -> io::Result<Output> {
+pub fn execute(
+    desktop: &impl Desktop,
+    permissions: Permissions,
+    action: Action,
+) -> io::Result<Output> {
+    if !permissions.allows(&action) {
+        return Ok(Output::Denied);
+    }
     desktop.ensure_interactive()?;
     match action {
-        Action::Frame | Action::Tap(..) if !screen => Ok(Output::Denied),
         Action::Frame => {
             let frame = desktop.frame()?;
             desktop.ensure_interactive()?;
@@ -108,14 +169,20 @@ mod tests {
     fn permission_and_lock_transitions_fail_closed() {
         let desktop = Fake(Cell::new(true));
         assert!(matches!(
-            execute(&desktop, false, Action::Frame),
+            execute(&desktop, Permissions::default(), Action::Frame),
             Ok(Output::Denied)
         ));
         assert!(matches!(
-            execute(&desktop, false, Action::Tap(1, 2)),
+            execute(&desktop, Permissions::default(), Action::Tap(1, 2)),
             Ok(Output::Denied)
         ));
-        assert!(execute(&desktop, true, Action::Frame).is_err());
-        assert!(execute(&desktop, true, Action::Primary).is_err());
+        let mut permissions = Permissions {
+            screen: true,
+            ..Permissions::default()
+        };
+        assert!(!permissions.allows(&Action::Tap(1, 2)));
+        permissions.controls.input = true;
+        assert!(execute(&desktop, permissions, Action::Frame).is_err());
+        assert!(execute(&desktop, permissions, Action::Primary).is_err());
     }
 }

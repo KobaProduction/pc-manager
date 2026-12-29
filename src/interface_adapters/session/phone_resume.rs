@@ -18,6 +18,7 @@ use tokio::{
 pub(in crate::remote) struct Hub {
     pub(super) invitations: Arc<Semaphore>,
     pub(super) device: Arc<Device>,
+    pub(super) tag: Option<mdns::Selector>,
     registry: Registry,
     handshakes: Arc<Semaphore>,
 }
@@ -27,8 +28,10 @@ impl Hub {
         directory: PathBuf,
         public: watch::Sender<Arc<AdminState>>,
         device: Arc<Device>,
+        tag: Option<mdns::Selector>,
     ) -> Self {
         Self {
+            tag,
             registry: Registry::open(directory, public).await,
             device,
             invitations: Arc::new(Semaphore::new(1)),
@@ -48,16 +51,27 @@ impl Hub {
 
     pub(super) async fn enroll(
         &self,
-        endpoint: Endpoint,
+        mut endpoint: Endpoint,
         name: String,
         grants: PhoneGrants,
     ) -> io::Result<()> {
-        let (ticket, entry) = self.registry.register(&self.device, name, grants).await?;
+        let (ticket, entry) = Registry::prepare(&self.device, name, grants)?;
         endpoint
             .send
             .send(Message::Paired(ticket))
             .await
             .map_err(io::Error::other)?;
+        if timeout(Duration::from_secs(15), endpoint.receive.recv()).await? != Some(Message::Stored)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.registry.commit(entry.clone()).await?;
+        if endpoint.send.send(Message::Registered).await.is_err() {
+            self.registry
+                .change(PhoneChange::Revoke(entry.device.id))
+                .await?;
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         self.activate(endpoint, entry).await
     }
 
@@ -109,7 +123,7 @@ impl Hub {
             eprintln!("Cannot listen on phone reconnection port");
             return;
         };
-        let _discovery = mdns::phone(&self.device, link, "trusted");
+        let _discovery = mdns::phone(self.device.clone(), link, "trusted", None);
         while let Ok((stream, SocketAddr::V4(peer))) = listener.accept().await {
             if link.contains(*peer.ip()) && peer.ip().is_private() {
                 self.accept(stream);

@@ -1,4 +1,4 @@
-//! Each WebRTC session proves possession of a pairing secret or a saved device key.
+//! WebRTC sessions use numeric comparison, a pairing secret or a saved device key.
 use serde::Serialize;
 mod rtc;
 mod signal;
@@ -6,7 +6,7 @@ mod signal;
 mod tests;
 pub mod video;
 mod wire;
-pub use rtc::{Endpoint, Grants};
+pub use rtc::{Controls, Endpoint, Grants};
 use snow::{Builder, HandshakeState, TransportState};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::io;
@@ -54,13 +54,12 @@ pub const MAX_TEXT: usize = 1024;
 const PASSWORD_DIGITS: usize = 10;
 const PROTOCOL: &[u8] = b"KobaPC/phone/2/webrtc";
 
+/// A public rendezvous identifier, never a proof of authorization.
+/// Both peers must compare the fresh handshake number before enrollment.
 #[must_use]
-pub fn nfc_id(key: &str) -> Option<&str> {
-    let raw = key.strip_prefix("nfc:")?;
-    if raw.len() != 64 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    raw.get(..16)
+pub fn nearby_computer(key: &str) -> Option<&str> {
+    let id = key.strip_prefix("nearby:")?;
+    (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
 /// Passwords never overlap with the ten-digit invitation namespace.

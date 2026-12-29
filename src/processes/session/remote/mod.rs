@@ -54,6 +54,8 @@ use std::{io, path::PathBuf, sync::Arc};
 use tokio::sync::{mpsc, watch};
 
 pub struct Host {
+    #[cfg(windows)]
+    phone_tag: Option<mdns::Selector>,
     gateway: Gateway,
     server: IntegrationServer,
     jobs: mpsc::Receiver<AdminJob>,
@@ -63,6 +65,8 @@ pub struct Host {
 }
 
 pub struct Binding {
+    #[cfg(windows)]
+    pub phone_tag: Option<mdns::Selector>,
     pub endpoint: String,
     pub directory: PathBuf,
     pub identity: BuildIdentity,
@@ -120,9 +124,12 @@ impl Host {
         let (public, state) = watch::channel(input.initial());
         let server = input.admin_server(state, gate.clone(), jobs)?;
         let directory = input.directory.clone();
-        let gateway = input.gateway(gate, interfaces)?;
+        #[cfg(windows)]
+        let phone_tag = input.phone_tag.clone();
         Ok(Self {
-            gateway,
+            #[cfg(windows)]
+            phone_tag,
+            gateway: input.gateway(gate, interfaces)?,
             server,
             jobs: commands,
             public,
@@ -137,6 +144,7 @@ impl Host {
             self.directory.clone(),
             self.public.clone(),
             self.gateway.device.clone(),
+            self.phone_tag.clone(),
         )
         .await
     }

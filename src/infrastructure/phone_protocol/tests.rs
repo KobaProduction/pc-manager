@@ -35,6 +35,7 @@ async fn pair(screen: bool) -> (Endpoint, Endpoint) {
     let (host, _) = listener.accept().await.unwrap();
     let code = super::invitation().unwrap();
     let grants = crate::Grants {
+        controls: crate::Controls::default(),
         screen,
         power: !screen,
     };

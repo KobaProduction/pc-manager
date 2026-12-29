@@ -51,16 +51,17 @@ impl Page {
 
 impl Manager {
     pub(super) fn select_subscriptions(&mut self, ui: &Ui) {
+        let minimized = ui.input(|input| input.viewport().minimized) == Some(true);
+        let visible = !self.capture_layout && !minimized;
         #[cfg(windows)]
-        if self.page != Page::Phone {
+        if self.page != Page::Phone || !visible {
             self.phone.leave();
         }
-        let minimized = ui.input(|input| input.viewport().minimized) == Some(true);
         if let Some(observer) = &self.observer {
             observer.battery_view(self.page.battery_view(minimized));
         }
         if let Some(integrations) = &mut self.integrations {
-            integrations.select(self.page.integration(), !self.capture_layout && !minimized);
+            integrations.select(self.page.integration(), visible);
         }
     }
 

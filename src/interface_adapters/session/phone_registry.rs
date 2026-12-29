@@ -76,12 +76,7 @@ impl Registry {
         .map_err(io::Error::other)?
     }
 
-    pub async fn register(
-        &self,
-        pc: &Device,
-        name: String,
-        grants: PhoneGrants,
-    ) -> io::Result<(Ticket, Entry)> {
+    pub fn prepare(pc: &Device, name: String, grants: PhoneGrants) -> io::Result<(Ticket, Entry)> {
         let ticket = Ticket {
             computer: pc.id.clone(),
             name: pc.name.clone(),
@@ -89,11 +84,10 @@ impl Registry {
             key: random_hex::<32>()?,
         };
         let entry = Self::entry(&ticket, name, grants);
-        self.edit(move |book| {
-            book.insert(entry.clone())?;
-            Ok((ticket, entry))
-        })
-        .await
+        Ok((ticket, entry))
+    }
+    pub async fn commit(&self, entry: Entry) -> io::Result<()> {
+        self.edit(move |book| book.insert(entry)).await
     }
     fn entry(ticket: &Ticket, name: String, grants: PhoneGrants) -> Entry {
         Entry {

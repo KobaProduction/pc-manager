@@ -57,31 +57,68 @@ async fn link_service(
         destination: SocketAddrV4::new(GROUP, PORT),
         link,
     };
-    publisher.run(gate, &settings).await
+    publisher.run(Visibility::Home { gate, settings }).await
 }
 
-/// Dropping the invitation also withdraws the DNS-SD record.
+#[cfg(windows)]
+pub(super) type Selector = watch::Receiver<Option<[u8; 8]>>;
+
+/// The last receiver owns discovery. The TCP listener survives publication failures.
 #[cfg(windows)]
 pub(super) fn phone(
+    device: Arc<Device>,
+    link: Link,
+    auth: &'static str,
+    mut selector: Option<Selector>,
+) -> watch::Receiver<bool> {
+    let (state, visibility) = watch::channel(false);
+    tokio::spawn(async move {
+        while !state.is_closed() {
+            let tag = selector.as_mut().and_then(current_tag);
+            let publication = phone_publisher(&device, link, auth, tag);
+            if let Ok(publisher) = publication {
+                let sent = publisher.announce_phone(&state, &mut selector).await;
+                let _ = publisher.advertise(false).await;
+                if sent.is_ok() {
+                    continue;
+                }
+            } else {
+                state.send_replace(false);
+            }
+            tokio::select! {()=state.closed()=>break,()=tokio::time::sleep(Duration::from_secs(5))=>{}}
+        }
+    });
+    visibility
+}
+
+#[cfg(windows)]
+fn current_tag(source: &mut Selector) -> Option<[u8; 8]> {
+    *source.borrow_and_update()
+}
+
+#[cfg(windows)]
+fn phone_publisher(
     device: &Device,
     link: Link,
     auth: &str,
-) -> io::Result<tokio::sync::oneshot::Sender<()>> {
-    let publisher = Publisher {
+    tag: Option<[u8; 8]>,
+) -> io::Result<Publisher> {
+    Ok(Publisher {
         socket: socket(link)?,
-        announcement: Announcement::phone(device, link.ip, auth)?,
+        announcement: Announcement::phone(device, link.ip, auth, tag)?,
         destination: SocketAddrV4::new(GROUP, PORT),
         link,
+    })
+}
+
+#[cfg(windows)]
+async fn changed_selector(source: &mut Option<Selector>) {
+    let Some(value) = source else {
+        return std::future::pending().await;
     };
-    let (guard, stop) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        tokio::select! {
-            _=stop=>{},
-            result=publisher.phone_loop()=>if let Err(error)=result{eprintln!("Phone discovery: {error}")},
-        }
-        let _ = publisher.advertise(false).await;
-    });
-    Ok(guard)
+    if value.changed().await.is_err() {
+        *source = None;
+    }
 }
 
 struct Publisher {
@@ -91,44 +128,111 @@ struct Publisher {
     link: Link,
 }
 
+enum Visibility {
+    Home {
+        gate: watch::Receiver<PairingState>,
+        settings: watch::Receiver<Arc<Settings>>,
+    },
+    #[cfg(windows)]
+    Phone,
+}
+
+impl Visibility {
+    fn timer(&self) -> tokio::time::Interval {
+        let timer = announcement_timer();
+        match self {
+            Self::Home { .. } => timer,
+            #[cfg(windows)]
+            Self::Phone => {
+                let mut delayed = timer;
+                delayed.reset();
+                delayed
+            }
+        }
+    }
+    fn open(&self) -> bool {
+        match self {
+            Self::Home { gate, .. } => gate.borrow().open(),
+            #[cfg(windows)]
+            Self::Phone => true,
+        }
+    }
+
+    async fn changed(&mut self) -> Option<bool> {
+        match self {
+            Self::Home { gate, .. } => {
+                gate.changed().await.ok()?;
+                Some(gate.borrow_and_update().open())
+            }
+            #[cfg(windows)]
+            Self::Phone => std::future::pending().await,
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn visibility_during(
+    state: &watch::Sender<bool>,
+    initial: io::Result<()>,
+    active: impl Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    state.send_replace(initial.is_ok());
+    initial?;
+    let result = active.await;
+    state.send_replace(false);
+    result
+}
+
 impl Publisher {
     #[cfg(windows)]
-    async fn phone_loop(&self) -> io::Result<()> {
-        let mut timer = announcement_timer();
+    async fn announce_phone(
+        &self,
+        state: &watch::Sender<bool>,
+        selector: &mut Option<Selector>,
+    ) -> io::Result<()> {
+        let initial = self.advertise(true).await;
+        let active = async {
+            tokio::select! {
+                ()=state.closed()=>Ok(()),
+                ()=changed_selector(selector)=>Ok(()),
+                result=self.run(Visibility::Phone)=>result,
+            }
+        };
+        visibility_during(state, initial, active).await
+    }
+
+    async fn run(&self, mut visibility: Visibility) -> io::Result<()> {
+        let mut timer = visibility.timer();
         let mut packet = [0; MAX_PACKET];
+        let mut open = visibility.open();
         loop {
             tokio::select! {
-                _=timer.tick()=>self.advertise(true).await?,
-                received=self.socket.recv_from(&mut packet)=>{
-                    let (size,source)=received?;
-                    self.answer(source,&packet[..size]).await?;
+                change = visibility.changed() => {
+                    let Some(active) = change else {return Ok(())};
+                    self.transition(&mut open, active, &mut timer).await?;
+                }
+                _ = timer.tick(), if open => self.advertise(true).await?,
+                received = self.socket.recv_from(&mut packet) => {
+                    let (size, source) = received?;
+                    self.query(source, &packet[..size], &visibility).await?;
                 }
             }
         }
     }
 
-    async fn run(
+    async fn query(
         &self,
-        mut gate: watch::Receiver<PairingState>,
-        settings: &watch::Receiver<Arc<Settings>>,
+        source: SocketAddr,
+        packet: &[u8],
+        visibility: &Visibility,
     ) -> io::Result<()> {
-        let mut advertise = announcement_timer();
-        let mut packet = [0; MAX_PACKET];
-        let mut open = gate.borrow_and_update().open();
-        loop {
-            tokio::select! {
-                change = gate.changed() => {
-                    if change.is_err() { return Ok(()); }
-                    let active = gate.borrow_and_update().open();
-                    self.transition(&mut open, active, &mut advertise).await?;
-                }
-                _ = advertise.tick(), if open => self.advertise(true).await?,
-                received = self.socket.recv_from(&mut packet) => {
-                    let (size, source) = received?;
-                    let allowed = gate.borrow().open();
-                    self.home_query(source, &packet[..size], settings, allowed).await?;
-                }
+        match visibility {
+            Visibility::Home { settings, .. } => {
+                self.home_query(source, packet, settings, visibility.open())
+                    .await
             }
+            #[cfg(windows)]
+            Visibility::Phone => self.answer(source, packet).await,
         }
     }
 
@@ -220,4 +324,100 @@ fn announcement_timer() -> tokio::time::Interval {
     let mut timer = interval(Duration::from_secs(30));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     timer
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn phone_mdns_answers_android_browse_on_the_requesting_link() {
+        let local = Ipv4Addr::LOCALHOST;
+        let client = UdpSocket::bind((local, 0)).await.unwrap();
+        let server = publisher().await;
+        let query = b"\x12\x34\0\0\0\x01\0\0\0\0\0\0\x0b_koba-phone\x04_tcp\x05local\0\0\x0c\0\x01";
+        server
+            .answer(client.local_addr().unwrap(), query)
+            .await
+            .unwrap();
+        let mut bytes = [0; MAX_PACKET];
+        let size = tokio::time::timeout(Duration::from_secs(2), client.recv(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        let packet = &bytes[..size];
+        assert_eq!(&packet[..2], &query[..2]);
+        for item in ["auth=code", "v=2", "name=Laptop", "_koba-phone"] {
+            assert!(packet.windows(item.len()).any(|s| s == item.as_bytes()));
+        }
+    }
+
+    #[tokio::test]
+    async fn phone_mdns_ignores_queries_from_another_link() {
+        let server = publisher().await;
+        let outside = "192.168.3.8:5353".parse().unwrap();
+        assert!(server.local_peer(outside).is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_send_does_not_publish_visibility() {
+        let (state, visible) = watch::channel(false);
+        let failed = Err(io::Error::other("initial send failed"));
+        let idle = std::future::ready(Ok(()));
+        assert!(visibility_during(&state, failed, idle).await.is_err());
+        assert!(visible.has_changed().unwrap());
+        assert!(!*visible.borrow());
+    }
+
+    #[tokio::test]
+    async fn failure_after_announcement_clears_visibility() {
+        let (state, visible) = watch::channel(false);
+        let active = async {
+            assert!(*visible.borrow());
+            Err(io::Error::other("interface lost"))
+        };
+        assert!(visibility_during(&state, Ok(()), active).await.is_err());
+        assert!(!*visible.borrow());
+    }
+
+    #[tokio::test]
+    async fn selector_removal_withdraws_only_the_advertisement() {
+        let (source, tag) = watch::channel(Some([1; 8]));
+        let mut selector = Some(tag);
+        let (state, mut visible) = watch::channel(false);
+        let mut server = publisher().await;
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        server.destination =
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, receiver.local_addr().unwrap().port());
+        let change = async {
+            visible.changed().await.unwrap();
+            assert!(*visible.borrow());
+            source.send(None).unwrap();
+        };
+        let run = async { tokio::join!(server.announce_phone(&state, &mut selector), change) };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .unwrap();
+        result.unwrap();
+        assert_eq!(*selector.unwrap().borrow(), None);
+    }
+
+    async fn publisher() -> Publisher {
+        let local = Ipv4Addr::LOCALHOST;
+        let device = Device {
+            id: "ab".repeat(32),
+            name: "Laptop".into(),
+        };
+        Publisher {
+            socket: UdpSocket::bind((local, 0)).await.unwrap(),
+            announcement: Announcement::phone(&device, local, "code", None).unwrap(),
+            destination: SocketAddrV4::new(GROUP, PORT),
+            link: Link {
+                ip: local,
+                prefix_length: 8,
+                mac: None,
+                has_gateway: false,
+            },
+        }
+    }
 }

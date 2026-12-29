@@ -9,12 +9,58 @@ public final class AndroidNfcTest {
     private static final byte[] UID = {1, 2, 3, 4, 5, 6, 7, (byte)0xe0};
 
     public static void main(String[] args) throws IOException {
+        discovery();
+        sessions();
         lookup();
         recovery();
         laptop();
         extended();
         malformed();
         System.out.println("NFC record, live read, Type 5 and failure tests passed.");
+    }
+
+    private static void discovery() throws IOException {
+        String id = "ab".repeat(32);
+        String auth = "nearby";
+        String hint = id.substring(0, 16);
+        require(PhoneService.accepts("2", 9173, "code", id));
+        require(PhoneService.accepts("2", 9173, auth, id));
+        require(PhoneService.accepts("2", 9174, "trusted", id));
+        require(!PhoneService.accepts("2", 9173, "trusted", id));
+        require(!PhoneService.accepts("2", 9174, "password", id));
+        require(!PhoneService.accepts("2", 9173, auth, ""));
+        require(!PhoneService.accepts("1", 9173, "code", id));
+        require(PhoneService.matchesTag(hint, "nfc:" + id));
+        require(!PhoneService.matchesTag(hint, "nfc:" + "ca".repeat(32)));
+        require(!PhoneService.matchesTag("code", null));
+        java.net.InetAddress v6 = java.net.InetAddress.getByName("::1");
+        java.net.InetAddress lan = java.net.InetAddress.getByName("192.168.1.30");
+        java.net.InetAddress external = java.net.InetAddress.getByName("203.0.113.1");
+        require(PhoneService.localAddress(Arrays.asList(v6, external)) == null);
+        require("192.168.1.30".equals(PhoneService.localAddress(Arrays.asList(v6, external, lan))));
+    }
+
+    private static void sessions() {
+        String id = "11".repeat(32);
+        String tag = "ab".repeat(32);
+        String hint = tag.substring(0, 16);
+        PhoneService.Computer pair = new PhoneService.Computer("PC", "192.168.1.2", "nearby", id, hint);
+        PhoneService.Computer saved = new PhoneService.Computer("PC", "192.168.1.3", "trusted", id, "");
+        PhoneService.Computer other = new PhoneService.Computer("PC", "192.168.1.4", "code", "22".repeat(32), "");
+        for (var services : Arrays.asList(Arrays.asList(pair,saved,other), Arrays.asList(other,saved,pair))) {
+            var known = PhoneService.visible(services, java.util.Set.of(id));
+            require(known.size() == 2 && known.get(id).resume == saved && known.get(id).pairing == pair);
+            require(PhoneService.visible(services, java.util.Set.of()).get(id).pairing == pair);
+            require(id.equals(PhoneService.selected(services, "nfc:" + tag)));
+            require(PhoneService.selected(services, "nfc:" + id) == null);
+        }
+        var revoked = PhoneService.visible(Arrays.asList(pair), java.util.Set.of(id)).get(id);
+        require(revoked.pairingOnly() && revoked.resume == null);
+        var offlinePairing = PhoneService.visible(Arrays.asList(saved), java.util.Set.of(id)).get(id);
+        require(offlinePairing.pairing == null && offlinePairing.resume == saved);
+        require(PhoneService.visible(Arrays.asList(saved), java.util.Set.of()).isEmpty());
+        PhoneService.Computer duplicate = new PhoneService.Computer("PC", other.ip, "code", other.id, hint);
+        require(PhoneService.selected(Arrays.asList(pair, duplicate), "nfc:" + tag) == null);
     }
 
     private static void lookup() {

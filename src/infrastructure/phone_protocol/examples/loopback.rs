@@ -31,6 +31,7 @@ async fn connect() -> io::Result<(Endpoint, Endpoint)> {
             host,
             &pin,
             Some(phone_protocol::Grants {
+                controls: phone_protocol::Controls::default(),
                 screen: true,
                 power: true
             })

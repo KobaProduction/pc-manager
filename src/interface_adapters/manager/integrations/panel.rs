@@ -217,21 +217,23 @@ impl Integrations {
         connection: &ClientConnection,
         section: Section,
     ) {
-        ui.push_id((section.label(), &connection.id), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(&connection.name);
-                if section == Section::HomeAssistant
-                    && let Some(activity) = self
-                        .state
-                        .as_ref()
-                        .and_then(|state| state.home_assistant_activity.get(&connection.id))
-                {
+        let activity = self
+            .state
+            .as_ref()
+            .and_then(|state| state.home_assistant_activity.get(&connection.id))
+            .filter(|_| section == Section::HomeAssistant)
+            .cloned();
+        session_row(
+            ui,
+            (section.label(), &connection.id),
+            &connection.name,
+            |ui| {
+                if let Some(activity) = &activity {
                     home_status(ui, locale, activity);
                 }
-            });
-            ui.horizontal_wrapped(|ui| self.client_actions(ui, locale, connection, section));
-            ui.separator();
-        });
+            },
+            |ui| self.client_actions(ui, locale, connection, section),
+        );
     }
 
     fn client_actions(
@@ -241,26 +243,61 @@ impl Integrations {
         connection: &ClientConnection,
         section: Section,
     ) {
-        if ui.button(locale.text("Configure", "Настроить")).clicked() {
-            self.dialog = Some(Dialog::permissions(connection, section));
-        }
-        if section == Section::Mcp
-            && ui
-                .button(locale.text("Replace token", "Заменить токен"))
-                .clicked()
-        {
-            self.dialog = Some(Dialog::ChangeToken(connection.clone(), TokenAction::Rotate));
-        }
-        if ui.button(locale.text("Revoke", "Отозвать")).clicked() {
-            self.dialog = Some(Dialog::ChangeToken(
-                connection.clone(),
-                TokenAction::Revoke(section),
-            ));
-        }
+        let extra =
+            (section == Section::Mcp).then(|| locale.text("Replace token", "Заменить токен"));
+        let Some(action) = session_action(ui, locale, extra) else {
+            return;
+        };
+        self.dialog = Some(match action {
+            SessionAction::Permissions => Dialog::permissions(connection, section),
+            SessionAction::Extra => Dialog::ChangeToken(connection.clone(), TokenAction::Rotate),
+            SessionAction::Revoke => {
+                Dialog::ChangeToken(connection.clone(), TokenAction::Revoke(section))
+            }
+        });
     }
 }
 
-fn connection_status(ui: &mut Ui, locale: Locale, online: bool) {
+pub(super) enum SessionAction {
+    Permissions,
+    Extra,
+    Revoke,
+}
+
+pub(super) fn session_action(ui: &mut Ui, l: Locale, extra: Option<&str>) -> Option<SessionAction> {
+    let mut action = None;
+    if ui.button(l.text("Permissions", "Права")).clicked() {
+        action = Some(SessionAction::Permissions);
+    }
+    if let Some(label) = extra
+        && ui.button(label).clicked()
+    {
+        action = Some(SessionAction::Extra);
+    }
+    if ui.button(l.text("Revoke", "Отозвать")).clicked() {
+        action = Some(SessionAction::Revoke);
+    }
+    action
+}
+
+pub(super) fn session_row(
+    ui: &mut Ui,
+    id: (&str, &str),
+    name: &str,
+    status: impl FnOnce(&mut Ui),
+    actions: impl FnOnce(&mut Ui),
+) {
+    ui.push_id(id, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(name);
+            status(ui);
+        });
+        ui.horizontal_wrapped(actions);
+        ui.separator();
+    });
+}
+
+pub(super) fn connection_status(ui: &mut Ui, locale: Locale, online: bool) {
     let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
     let color = match (online, ui.visuals().dark_mode) {
         (true, true) => egui::Color32::from_rgb(89, 205, 159),

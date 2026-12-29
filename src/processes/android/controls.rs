@@ -14,6 +14,7 @@ const DARK: Color32 = Color32::from_rgb(16, 23, 26);
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Mode {
     #[default]
+    Empty,
     Pad,
     Media,
     Slides,
@@ -48,7 +49,12 @@ fn tools(ui: &mut Ui, l: Language, grants: Grants) -> Option<Action> {
     let mut event = tool(ui, Icon::Disconnect, l.disconnect()).then_some(Action::Disconnect);
     let actions = [
         (grants.power, Icon::Power, l.power(), WindowAction::Power),
-        (true, Icon::Keyboard, l.keyboard(), WindowAction::Keyboard),
+        (
+            grants.controls.input,
+            Icon::Keyboard,
+            l.keyboard(),
+            WindowAction::Keyboard,
+        ),
     ];
     for (enabled, icon, label, action) in actions {
         if enabled && tool(ui, icon, label) {
@@ -58,16 +64,17 @@ fn tools(ui: &mut Ui, l: Language, grants: Grants) -> Option<Action> {
     event
 }
 pub(super) fn tabs(ui: &mut Ui, l: Language, grants: Grants, mode: Mode) -> Option<Action> {
+    let count = u8::try_from(modes(l, grants).count()).ok()?;
+    if count == 0 {
+        return None;
+    }
+    let n = f32::from(count);
     let mut event = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.;
         ui.spacing_mut().button_padding.x = 2.;
-        let n = if grants.screen { 4. } else { 3. };
         let w = (ui.available_width() - 4. * (n - 1.)) / n;
-        for (m, name) in modes(l) {
-            if m == Mode::Screen && !grants.screen {
-                continue;
-            }
+        for (m, name) in modes(l, grants) {
             if tab(ui, name, w, m == mode) {
                 event = Some(Action::Mode(m));
             }
@@ -75,13 +82,21 @@ pub(super) fn tabs(ui: &mut Ui, l: Language, grants: Grants, mode: Mode) -> Opti
     });
     event
 }
-fn modes(l: Language) -> [(Mode, &'static str); 4] {
+fn modes(l: Language, grants: Grants) -> impl Iterator<Item = (Mode, &'static str)> {
+    let c = grants.controls;
     [
-        (Mode::Pad, l.touchpad()),
-        (Mode::Media, l.media()),
-        (Mode::Slides, l.slides()),
-        (Mode::Screen, l.screen()),
+        (c.input, Mode::Pad, l.touchpad()),
+        (c.media, Mode::Media, l.media()),
+        (c.slides, Mode::Slides, l.slides()),
+        (grants.screen, Mode::Screen, l.screen()),
     ]
+    .into_iter()
+    .filter_map(|(allowed, mode, label)| allowed.then_some((mode, label)))
+}
+pub(super) fn initial(l: Language, grants: Grants) -> Mode {
+    modes(l, grants)
+        .next()
+        .map_or(Mode::Empty, |(mode, _)| mode)
 }
 fn tab(ui: &mut Ui, name: &str, w: f32, selected: bool) -> bool {
     let (fg, bg) = if selected { (DARK, MINT) } else { (TEXT, TILE) };
@@ -105,10 +120,10 @@ fn glyph_button(ui: &mut Ui, icon: Icon, label: &str, size: Vec2, primary: bool)
     response.on_hover_text(label).clicked()
 }
 
-pub(super) fn screen_tools(ui: &mut Ui, l: Language, full: bool) -> Option<Action> {
+pub(super) fn screen_tools(ui: &mut Ui, l: Language, full: bool, grants: Grants) -> Option<Action> {
     let mut event = None;
     ui.horizontal(|ui| {
-        if full && tool(ui, Icon::Keyboard, l.keyboard()) {
+        if full && grants.controls.input && tool(ui, Icon::Keyboard, l.keyboard()) {
             event = Some(WindowAction::Keyboard);
         }
         if tool(ui, Icon::Rotate, l.rotate()) {

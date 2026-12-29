@@ -33,7 +33,7 @@ impl Host {
             actor: Actor {
                 tag: Tag::new(invalidate),
                 #[cfg(windows)]
-                phone: None,
+                phone: PhoneEvents::new(),
                 access,
                 invalidations,
                 snapshot,
@@ -44,9 +44,13 @@ impl Host {
 
     #[cfg(windows)]
     pub fn on_phone_tap(&mut self, action: impl FnMut() + Send + 'static) {
-        self.actor.phone = Some(Box::new(action));
+        self.actor.phone.tap = Some(Box::new(action));
     }
 
+    #[cfg(windows)]
+    pub fn phone_selector(&self) -> watch::Receiver<Option<[u8; 8]>> {
+        self.actor.phone.selector.subscribe()
+    }
     pub fn presence(&self) -> watch::Receiver<Option<bool>> {
         self.presence.clone()
     }
@@ -60,10 +64,24 @@ impl Host {
 #[cfg(windows)]
 type PhoneTap = Box<dyn FnMut() + Send>;
 
+#[cfg(windows)]
+struct PhoneEvents {
+    tap: Option<PhoneTap>,
+    selector: watch::Sender<Option<[u8; 8]>>,
+}
+#[cfg(windows)]
+impl PhoneEvents {
+    fn new() -> Self {
+        Self {
+            tap: None,
+            selector: watch::channel(None).0,
+        }
+    }
+}
 struct Actor {
     tag: Tag,
     #[cfg(windows)]
-    phone: Option<PhoneTap>,
+    phone: PhoneEvents,
     access: mpsc::Receiver<AccessJob>,
     invalidations: mpsc::Receiver<()>,
     snapshot: watch::Sender<Snapshot>,
@@ -134,8 +152,13 @@ struct Observation {
 
 impl Observation {
     #[cfg(windows)]
-    fn activate(&self, previous: Option<bool>, phone: &mut Option<PhoneTap>) {
-        if let Some(action) = phone
+    fn activate(&self, previous: Option<bool>, phone: &mut PhoneEvents) {
+        let hint = self
+            .state
+            .phone_token()
+            .and_then(|token| token[..8].try_into().ok());
+        publish_change(&phone.selector, &hint);
+        if let Some(action) = &mut phone.tap
             && self.phone_tap(previous)
         {
             action();

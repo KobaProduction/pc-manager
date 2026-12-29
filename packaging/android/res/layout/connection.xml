@@ -12,7 +12,6 @@
             <ImageView style="@style/Icon" android:src="@drawable/ic_pc" />
             <LinearLayout style="@style/Stack" android:layout_marginStart="12dp">
                 <TextView style="@style/Label" android:id="@+id/name" android:fontFamily="sans-serif-medium" />
-                <TextView style="@style/Label.Note" android:id="@+id/host" android:layout_marginTop="2dp" />
             </LinearLayout>
         </LinearLayout>
         <LinearLayout style="@style/Stack" android:id="@+id/manual" android:layout_marginTop="12dp">
@@ -38,5 +37,11 @@
             android:layout_marginTop="12dp" android:visibility="gone" android:accessibilityLiveRegion="polite" />
         <TextView style="@style/Label.Error" android:id="@+id/error" />
         <Button style="@style/Action" android:id="@+id/submit" android:text="@string/connect" android:layout_marginTop="20dp" />
+        <Button style="@style/Action" android:id="@+id/pair_again" android:text="@string/pair_again"
+            android:layout_marginTop="6dp" android:background="?android:attr/selectableItemBackground"
+            android:textColor="@color/accent" android:visibility="gone" />
+        <Button style="@style/Action" android:id="@+id/forget" android:text="@string/forget"
+            android:layout_marginTop="6dp" android:background="?android:attr/selectableItemBackground"
+            android:textColor="@color/muted" android:visibility="gone" />
     </LinearLayout>
 </ScrollView>

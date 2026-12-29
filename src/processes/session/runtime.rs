@@ -279,6 +279,8 @@ impl Session {
             devices: hardware.states(),
             projected,
             preferences: self.state.clone(),
+            #[cfg(windows)]
+            phone_tag: hardware.tag.as_ref().map(nfc::host::Host::phone_selector),
             nfc: hardware.tag.as_ref().map(nfc::host::Host::presence),
             invalidate: metadata,
             commands: hardware.controls.sender(),

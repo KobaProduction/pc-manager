@@ -1,4 +1,4 @@
-use super::{Locale, NfcPanel, Snapshot, Status, Ui, device_card, status_text};
+use super::{Locale, NfcPanel, Snapshot, Status, Ui};
 use domain::nfc::pairing::{Change, Setup};
 use eframe::egui;
 
@@ -12,58 +12,6 @@ pub(super) fn prepare(state: &Snapshot) -> Result<Setup, Status> {
 }
 
 impl NfcPanel {
-    pub(crate) fn phone_card(&mut self, ui: &mut Ui, locale: Locale) {
-        self.receive();
-        if !self.state.present {
-            return;
-        }
-        ui.add_space(12.);
-        device_card(ui, |ui| {
-            ui.strong(locale.text("Pair via NFC", "Подключение по NFC"));
-            self.phone_content(ui, locale);
-            if let Some(status) = self.status {
-                ui.label(status_text(locale, status));
-            }
-        });
-    }
-
-    fn phone_content(&mut self, ui: &mut Ui, locale: Locale) {
-        if self.recovery_required || self.state.status != Status::Ready {
-            self.recheck(ui, locale);
-            return;
-        }
-        let message = match &self.pairing {
-            _ if self.draft.is_some() => locale.text(
-                "Close the NFC editor first.",
-                "Сначала закройте редактор NFC.",
-            ),
-            _ if self.state.field.is_none() => super::field_unknown(locale),
-            Ok(Setup::Ready) => locale.text(
-                "Ready. Hold your unlocked Android phone near the NFC tag.",
-                "Всё готово. Поднесите разблокированный телефон Android к метке.",
-            ),
-            Err(status) => status_text(locale, *status),
-            Ok(Setup::Pending(..)) => return self.offer_pairing(ui, locale),
-        };
-        ui.label(message);
-    }
-
-    fn recheck(&mut self, ui: &mut Ui, locale: Locale) {
-        if self.state.status != Status::Ready {
-            ui.label(status_text(locale, self.state.status));
-            if self.state.status == Status::Busy {
-                ui.weak(locale.text(
-                    "Close other NFC apps. If the controller stays busy, restart NTAG5 in Device Manager.",
-                    "Закройте другие NFC-приложения. Если ошибка останется, перезапустите NTAG5 в диспетчере устройств.",
-                ));
-            }
-        }
-        let button = egui::Button::new(locale.text("Read tag again", "Прочитать метку заново"));
-        if ui.add_enabled(!self.busy(), button).clicked() {
-            self.refresh();
-        }
-    }
-
     pub(super) fn offer_pairing(&mut self, ui: &mut Ui, locale: Locale) {
         let Ok(Setup::Pending(change, request)) = &self.pairing else {
             return;

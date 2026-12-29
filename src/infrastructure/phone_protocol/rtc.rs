@@ -23,7 +23,15 @@ use tokio::{
 type Frame = Arc<[u8]>;
 
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct Controls {
+    pub input: bool,
+    pub media: bool,
+    pub slides: bool,
+}
+
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Grants {
+    pub controls: Controls,
     pub screen: bool,
     pub power: bool,
 }

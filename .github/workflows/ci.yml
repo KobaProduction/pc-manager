@@ -187,9 +187,9 @@ jobs:
           cache-bin: false
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Test Android NFC pairing and Type 5 reads
+      - name: Test Android discovery, NFC pairing and Type 5 reads
         run: |
-          javac --release 17 -d "$env:RUNNER_TEMP/nfc-tests" packaging/android/java/PairingTag.java packaging/android/java/Type5Ndef.java tests/AndroidNfcTest.java
+          javac --release 17 -d "$env:RUNNER_TEMP/nfc-tests" packaging/android/java/PairingTag.java packaging/android/java/Type5Ndef.java packaging/android/java/PhoneService.java tests/AndroidNfcTest.java
           if ($LASTEXITCODE) { throw 'NFC test compilation failed' }
           java -cp "$env:RUNNER_TEMP/nfc-tests" com.kobaproduction.remote.AndroidNfcTest
           if ($LASTEXITCODE) { throw 'NFC tests failed' }

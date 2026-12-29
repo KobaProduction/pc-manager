@@ -30,19 +30,40 @@ pub(super) enum Event {
     Confirm(u32),
     Unreachable,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Waiting,
+    Confirm(u32),
+    Stored,
+}
 pub(super) struct Link {
     _stop: oneshot::Sender<()>,
+    consent: tokio::sync::watch::Sender<Decision>,
     commands: Arc<Commands>,
     frame: Latest,
     pub events: mpsc::Receiver<Event>,
 }
 struct Sink {
+    consent: tokio::sync::watch::Receiver<Decision>,
     sender: mpsc::Sender<Event>,
     context: Context,
     frame: Latest,
 }
 
 impl Sink {
+    fn new(
+        sender: mpsc::Sender<Event>,
+        context: Context,
+        consent: tokio::sync::watch::Receiver<Decision>,
+    ) -> Self {
+        Self {
+            sender,
+            context,
+            consent,
+            frame: Latest::default(),
+        }
+    }
+
     fn spawn(
         self,
         address: SocketAddrV4,
@@ -87,21 +108,26 @@ impl Link {
         let (stop, cancel) = oneshot::channel();
         let (sender, events) = mpsc::channel();
         let commands = Arc::new(Commands::default());
-        let frame = Latest::default();
-        let sink = Sink {
-            sender,
-            context,
-            frame: frame.clone(),
-        };
+        let (consent, response) = tokio::sync::watch::channel(Decision::Waiting);
+        let sink = Sink::new(sender, context, response);
+        let frame = sink.frame.clone();
         sink.spawn(address, login, commands.clone(), cancel)?;
         Ok(Self {
             _stop: stop,
+            consent,
             commands,
             events,
             frame,
         })
     }
 
+    pub fn confirm(&self, number: u32) {
+        let _ = self.consent.send(Decision::Confirm(number));
+    }
+
+    pub fn stored(&self) {
+        let _ = self.consent.send(Decision::Stored);
+    }
     pub fn send(&self, command: Command) -> bool {
         self.commands.push(command)
     }
@@ -160,24 +186,75 @@ impl Login {
     }
 
     async fn ready(&self, peer: &mut Endpoint, sink: &Sink) -> io::Result<()> {
-        if matches!(self,Self::Invite(pin,_) if phone_protocol::nfc_id(pin).is_some()) {
-            sink.emit(Event::Confirm(peer.comparison));
-            if timeout(Duration::from_secs(50), peer.receive.recv()).await?
-                != Some(Message::Status(Reply::Sent))
-            {
-                return Err(io::ErrorKind::PermissionDenied.into());
+        if let Self::Invite(pin, _) = self {
+            let expected = phone_protocol::nearby_computer(pin);
+            if expected.is_some() {
+                timeout(Duration::from_secs(50), compare(peer, sink)).await??;
             }
-        }
-        if matches!(self, Self::Invite(..)) {
             let Some(Message::Paired(ticket)) = timeout(DEADLINE, peer.receive.recv()).await?
             else {
                 return Err(io::ErrorKind::InvalidData.into());
             };
-            sink.emit(Event::Paired(ticket));
+            if expected.is_some_and(|id| id != ticket.computer) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            persist(peer, sink, ticket).await?;
         }
         sink.emit(Event::Ready(peer.grants));
         Ok(())
     }
+}
+
+async fn persist(
+    peer: &mut Endpoint,
+    sink: &Sink,
+    ticket: phone_protocol::Ticket,
+) -> io::Result<()> {
+    timeout(DEADLINE, store_ticket(peer, sink, ticket)).await?
+}
+async fn store_ticket(
+    peer: &mut Endpoint,
+    sink: &Sink,
+    ticket: phone_protocol::Ticket,
+) -> io::Result<()> {
+    let mut receipt = sink.consent.clone();
+    receipt.mark_unchanged();
+    sink.emit(Event::Paired(ticket));
+    tokio::select! {
+        _=peer.receive.recv()=>return Err(io::ErrorKind::BrokenPipe.into()),
+        result=receipt.changed()=>result.map_err(io::Error::other)?,
+    }
+    if *receipt.borrow() != Decision::Stored {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    peer.send
+        .send(Message::Stored)
+        .await
+        .map_err(io::Error::other)?;
+    if peer.receive.recv().await != Some(Message::Registered) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+async fn compare(peer: &mut Endpoint, sink: &Sink) -> io::Result<()> {
+    let mut consent = sink.consent.clone();
+    sink.emit(Event::Confirm(peer.comparison));
+    tokio::select! {
+        _=peer.receive.recv()=>return Err(io::ErrorKind::PermissionDenied.into()),
+        result=consent.changed()=>result.map_err(io::Error::other)?,
+    }
+    if *consent.borrow() != Decision::Confirm(peer.comparison) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    peer.send
+        .send(Message::Confirm)
+        .await
+        .map_err(io::Error::other)?;
+    if peer.receive.recv().await != Some(Message::Confirm) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
 }
 
 async fn run(
@@ -262,162 +339,5 @@ fn decode(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    const TEST_GRANTS: phone_protocol::Grants = phone_protocol::Grants {
-        screen: true,
-        power: true,
-    };
-    fn test_link(address: SocketAddrV4, pin: String) -> Link {
-        let login = Login::Invite(pin, "Test".into());
-        assert_eq!(login.port(), phone_protocol::PORT);
-        Link::start(address, login, Context::default()).unwrap()
-    }
-    const PIN: &str = "1234567890";
-    #[test]
-    fn phone_nfc_compares_numbers_before_enabling_controls() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
-            panic!()
-        };
-        listener.set_nonblocking(true).unwrap();
-        let pin = format!("nfc:{}", "ab".repeat(32));
-        let link = test_link(address, pin.clone());
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            timeout(DEADLINE, nfc_peer(listener, &link, &pin))
-                .await
-                .unwrap();
-        });
-    }
-    async fn next_event(link: &Link) -> Event {
-        loop {
-            if let Ok(event) = link.events.try_recv() {
-                return event;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }
-    async fn nfc_peer(listener: std::net::TcpListener, link: &Link, pin: &str) {
-        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-        let (stream, _) = listener.accept().await.unwrap();
-        let grants = phone_protocol::Grants::default();
-        let peer = Endpoint::connect(stream, pin, Some(grants)).await.unwrap();
-        let next = || next_event(link);
-        assert!(matches!(next().await,Event::Confirm(number) if number==peer.comparison));
-        assert!(link.events.try_recv().is_err());
-        peer.send.send(Message::Status(Reply::Sent)).await.unwrap();
-        issue_ticket(&peer).await;
-        check_ticket(next().await);
-        assert!(matches!(next().await,Event::Ready(g) if !g.screen && !g.power));
-    }
-    #[test]
-    fn encrypted_link_delivers_typed_text_and_screen() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
-            panic!()
-        };
-        let task = thread::spawn(move || serve_peer(listener));
-        let link = test_link(address, PIN.into());
-        let next = || link.events.recv_timeout(DEADLINE).unwrap();
-        check_ticket(next());
-        assert!(matches!(next(),Event::Ready(g) if g.screen && g.power));
-        assert!(link.send(Command::Text("тест".into())));
-        assert!(matches!(next(), Event::Sent));
-        assert!(matches!(next(), Event::Volume(Some((38, true)))));
-        assert!(link.send(Command::Stream(true)));
-        assert!(matches!(next(), Event::Frame));
-        assert_eq!(link.take_frame().unwrap().size, [128, 64]);
-        assert!(link.send(Command::Stream(false)));
-        task.join().unwrap();
-    }
-    fn check_ticket(event: Event) {
-        assert!(matches!(event, Event::Paired(ticket) if ticket.valid() && ticket.name=="Test PC"));
-    }
-    async fn issue_ticket(peer: &Endpoint) {
-        assert_eq!(peer.registration.as_deref(), Some("Test"));
-        peer.send
-            .send(Message::Paired(phone_protocol::Ticket {
-                computer: "12".repeat(32),
-                name: "Test PC".into(),
-                id: "34".repeat(16),
-                key: "56".repeat(32),
-            }))
-            .await
-            .unwrap();
-    }
-    #[tokio::test]
-    async fn saved_phone_authenticates_and_renews_without_a_pairing_code() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
-            panic!()
-        };
-        let login = Login::Saved("34".repeat(16), "56".repeat(32));
-        assert_eq!(login.port(), phone_protocol::RESUME_PORT);
-        let link = Link::start(address, login, Context::default()).unwrap();
-        timeout(DEADLINE, saved_peer(listener, &link))
-            .await
-            .unwrap();
-    }
-
-    async fn saved_peer(listener: tokio::net::TcpListener, link: &Link) {
-        use tokio::io::AsyncReadExt;
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut id = [0; phone_protocol::ID_LEN];
-        stream.read_exact(&mut id).await.unwrap();
-        assert_eq!(id.as_slice(), "34".repeat(16).as_bytes());
-        let mut pc = Endpoint::connect(stream, &"56".repeat(32), Some(TEST_GRANTS))
-            .await
-            .unwrap();
-        assert!(pc.registration.is_none());
-        assert!(matches!(next_event(link).await, Event::Ready(_)));
-        for _ in 0..2 {
-            assert_eq!(pc.receive.recv().await, Some(Message::Input(Command::Ping)));
-            pc.send.send(Message::Status(Reply::Pong)).await.unwrap();
-        }
-    }
-
-    fn serve_peer(listener: std::net::TcpListener) {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async { timeout(DEADLINE, peer(listener)).await.unwrap() });
-    }
-    async fn peer(listener: std::net::TcpListener) {
-        listener.set_nonblocking(true).unwrap();
-        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-        let (stream, _) = listener.accept().await.unwrap();
-
-        let mut peer = Endpoint::connect(stream, PIN, Some(TEST_GRANTS))
-            .await
-            .unwrap();
-        issue_ticket(&peer).await;
-        assert_eq!(
-            peer.receive.recv().await,
-            Some(Message::Input(Command::Text("тест".into())))
-        );
-        for reply in [Reply::Sent, Reply::Volume(38, true)] {
-            peer.send.send(Message::Status(reply)).await.unwrap();
-        }
-        expect_stream(&mut peer, true).await;
-        send_frame(&peer).await;
-        expect_stream(&mut peer, false).await;
-    }
-    async fn expect_stream(peer: &mut Endpoint, enabled: bool) {
-        assert_eq!(
-            peer.receive.recv().await,
-            Some(Message::Input(Command::Stream(enabled)))
-        );
-    }
-    async fn send_frame(peer: &Endpoint) {
-        let mut codec = phone_protocol::video::ScreenEncoder::new().unwrap();
-        let bytes = codec
-            .encode(&vec![42; 128 * 64 * 3], (128, 64), true)
-            .unwrap();
-        peer.transmit.send(bytes.into()).await.unwrap();
-    }
-}
+#[path = "connection_tests.rs"]
+mod tests;

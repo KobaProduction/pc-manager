@@ -14,7 +14,12 @@ pub(super) const LABEL: &str = "koba.input.v2";
 #[serde(untagged)]
 enum Answer {
     Session(String),
-    Register { sdp: String, name: String },
+    Register {
+        sdp: String,
+        name: String,
+        #[serde(default)]
+        receipt: bool,
+    },
 }
 
 impl Peer {
@@ -76,7 +81,10 @@ impl Peer {
     fn description(&mut self, answer: Answer) -> io::Result<String> {
         match answer {
             Answer::Session(sdp) => Ok(sdp),
-            Answer::Register { sdp, name } => {
+            Answer::Register { sdp, name, receipt } => {
+                if !receipt {
+                    return Ok(sdp);
+                }
                 if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control)
                 {
                     return Err(invalid("phone name"));
@@ -101,12 +109,12 @@ impl Peer {
             Some(name) => Answer::Register {
                 sdp,
                 name: name.into(),
+                receipt: true,
             },
             _ => Answer::Session(sdp),
         };
         signal.send(&reply).await?;
-        // A data-only answer has no video feedback timer. Drive ICE once even when
-        // the first inbound connectivity check cannot cross the phone's NAT.
+        // Data-only sessions need an initial ICE tick without inbound traffic.
         self.rtc
             .handle_input(str0m::Input::Timeout(Instant::now()))
             .map_err(invalid)

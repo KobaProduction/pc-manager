@@ -10,9 +10,10 @@ use std::{io, net::Ipv4Addr};
 #[serde(tag = "event", content = "value", rename_all = "camelCase")]
 pub enum PhoneEvent {
     Listening(String),
-    Waiting,
-    Approval(Ipv4Addr, u32),
+    Waiting(String),
+    Approval(String, u32),
     Retry(u8),
+    Published,
     DiscoveryFailed,
     TooManyAttempts,
     UpdateRequired,
@@ -65,10 +66,18 @@ pub enum PhoneChange {
     Disconnect(String),
 }
 
+#[derive(Default, Serialize, Deserialize)]
+pub enum PhoneMethod {
+    #[default]
+    Nearby,
+    Code,
+    Password(String),
+}
+
 pub struct PhoneRequest {
     pub address: Ipv4Addr,
     pub grants: PhoneGrants,
-    pub password: Option<String>,
+    pub pairing: PhoneMethod,
     pub approval: Option<tokio::sync::oneshot::Receiver<()>>,
     pub events: tokio::sync::mpsc::Sender<PhoneEvent>,
 }
@@ -86,12 +95,12 @@ impl IntegrationClient {
         &self,
         address: Ipv4Addr,
         grants: PhoneGrants,
-        password: Option<String>,
+        pairing: PhoneMethod,
     ) -> io::Result<PhoneLease> {
         let frames = bounded(self.send(WireRequest::Phone {
             address,
             grants,
-            password,
+            pairing,
         }))
         .await?;
         Ok(PhoneLease {

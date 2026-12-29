@@ -73,17 +73,28 @@ impl Mobile {
     fn requests(&mut self, ctx: &Context) {
         while let Some(request) = self.bridge.next() {
             match request {
-                Request::Connect(ip, key) => self.connect(ip, key, ctx),
-                Request::Disconnect => self.end(0),
+                Request::Connect(id, ip, key) => {
+                    self.bridge.attempt = id;
+                    self.connect(ip, key, ctx);
+                }
+                Request::Disconnect(id) if id == self.bridge.attempt => self.end(0),
+                Request::Confirm(id, number) => self.respond(id, |link| link.confirm(number)),
+                Request::Stored(id) => self.respond(id, Link::stored),
                 Request::Language(ru) => self.locale = Language(ru),
                 other => self.panel_request(other),
             }
         }
     }
-    fn connect(&mut self, ip: std::net::Ipv4Addr, key: Login, ctx: &Context) {
-        if self.link.is_some() {
-            return;
+    fn respond(&self, id: i32, reply: impl FnOnce(&Link)) {
+        if id == self.bridge.attempt
+            && let Some(link) = &self.link
+        {
+            reply(link);
         }
+    }
+    fn connect(&mut self, ip: std::net::Ipv4Addr, key: Login, ctx: &Context) {
+        self.link = None;
+        self.ready = None;
         let addr = std::net::SocketAddrV4::new(ip, key.port());
         self.link = Link::start(addr, key, ctx.clone()).ok();
         if self.link.is_none() {
@@ -111,13 +122,17 @@ impl Mobile {
             self.on_event(ctx, event);
         }
     }
+    fn ready(&mut self, grants: Grants) {
+        self.ready = Some(grants);
+        self.switch(controls::initial(self.locale, grants));
+        if self.ready.is_some() {
+            self.bridge.status(1);
+        }
+    }
     fn on_event(&mut self, ctx: &Context, event: Event) {
         match event {
             Event::Paired(ticket) => self.bridge.remember(ticket),
-            Event::Ready(grants) => {
-                self.ready = Some(grants);
-                self.bridge.status(1);
-            }
+            Event::Ready(grants) => self.ready(grants),
             Event::Confirm(number) => self
                 .bridge
                 .status(100 + i32::try_from(number).unwrap_or_default()),
@@ -138,8 +153,15 @@ impl Mobile {
         }
     }
     fn send(&self, key: Command) {
-        if matches!(key, Command::Sleep | Command::Shutdown) && !self.ready.is_some_and(|g| g.power)
+        let grants = self.ready.unwrap_or_default();
+        if matches!(
+            key,
+            Command::Tap(..) | Command::Text(_) | Command::Enter | Command::Backspace
+        ) && !grants.controls.input
         {
+            return;
+        }
+        if matches!(key, Command::Sleep | Command::Shutdown) && !grants.power {
             self.bridge.window(WindowAction::Denied);
         } else if !self.link.as_ref().is_some_and(|link| link.send(key)) {
             self.bridge.window(WindowAction::Busy);
@@ -178,6 +200,10 @@ impl Mobile {
     fn content(&mut self, ui: &mut Ui) {
         let l = self.locale;
         let command = match self.mode {
+            Mode::Empty => {
+                ui.label(l.no_controls());
+                None
+            }
             Mode::Pad => self.pad.show(ui, l),
             Mode::Media => controls::media(ui, l, &mut self.volume),
             Mode::Slides => controls::slides(ui, l),
@@ -190,7 +216,7 @@ impl Mobile {
 
     fn screen(&mut self, ui: &mut Ui) -> Option<Command> {
         if !self.full {
-            if let Some(action) = controls::screen_tools(ui, self.locale, false) {
+            if let Some(action) = controls::screen_tools(ui, self.locale, false, self.ready?) {
                 self.action(action);
             }
             return self.display.show(ui);
@@ -202,20 +228,16 @@ impl Mobile {
             .anchor(egui::Align2::RIGHT_TOP, vec2(-10., 10.))
             .order(egui::Order::Foreground)
             .movable(false)
-            .show(ui.ctx(), |ui| controls::screen_tools(ui, self.locale, true));
+            .show(ui.ctx(), |ui| {
+                controls::screen_tools(ui, self.locale, true, self.ready?)
+            });
         if let Some(action) = overlay.inner {
             self.action(action);
         }
         let tap = self.display.show(ui);
-        if ui.input(|i| {
-            i.pointer
-                .interact_pos()
-                .is_some_and(|p| overlay.response.rect.contains(p))
-        }) {
-            None
-        } else {
-            tap
-        }
+        let rect = overlay.response.rect;
+        let over_tool = ui.input(|i| i.pointer.interact_pos().is_some_and(|p| rect.contains(p)));
+        tap.filter(|_| !over_tool)
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]

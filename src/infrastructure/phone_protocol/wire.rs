@@ -55,6 +55,9 @@ pub enum Reply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Paired(super::Ticket),
+    Confirm,
+    Stored,
+    Registered,
     Input(Command),
     Status(Reply),
 }
@@ -63,19 +66,11 @@ pub enum Message {
 impl Message {
     pub(super) fn encode(&self) -> Vec<u8> {
         match self {
-            Self::Paired(ticket) => {
-                let mut bytes = vec![133];
-                serde_json::to_writer(&mut bytes, ticket).expect("serializing string fields");
-                bytes
-            }
-            Self::Input(Command::Move(x, y)) => pair(1, x.to_be_bytes(), y.to_be_bytes()),
-            Self::Input(Command::Scroll(n)) => [&[2][..], &n.to_be_bytes()].concat(),
-            Self::Input(Command::Tap(x, y)) => pair(3, x.to_be_bytes(), y.to_be_bytes()),
-            Self::Input(Command::Text(s)) => [&[4][..], s.as_bytes()].concat(),
-            Self::Input(Command::Stream(on)) => vec![5, u8::from(*on)],
-            Self::Input(Command::SetVolume(n)) => vec![17, *n],
-            Self::Input(Command::SetMuted(on)) => vec![18, u8::from(*on)],
-            Self::Input(command) => vec![button(command)],
+            Self::Paired(ticket) => encode_ticket(ticket),
+            Self::Confirm => vec![134],
+            Self::Stored => vec![135],
+            Self::Registered => vec![136],
+            Self::Input(command) => encode_input(command),
             Self::Status(reply) => status(reply),
         }
     }
@@ -85,13 +80,10 @@ impl Message {
             [17, n @ 0..=100] => Ok(Self::Input(Command::SetVolume(n))),
             [18, on @ 0..=1] => Ok(Self::Input(Command::SetMuted(on == 1))),
             [131, n @ 0..=100, on @ 0..=1] => Ok(Self::Status(Reply::Volume(n, on == 1))),
-            [133, ref bytes @ ..] => {
-                let ticket: super::Ticket = serde_json::from_slice(bytes).map_err(invalid)?;
-                if !ticket.valid() {
-                    return Err(invalid("ticket"));
-                }
-                Ok(Self::Paired(ticket))
-            }
+            [133, ref bytes @ ..] => decode_ticket(bytes),
+            [134] => Ok(Self::Confirm),
+            [135] => Ok(Self::Stored),
+            [136] => Ok(Self::Registered),
             [132] => Ok(Self::Status(Reply::NoAudio)),
             _ => Self::input(bytes),
         }
@@ -113,6 +105,38 @@ impl Message {
         Ok(Self::Input(cmd))
     }
 }
+fn control(command: &Command) -> Vec<u8> {
+    match command {
+        Command::SetVolume(n) => vec![17, *n],
+        Command::SetMuted(on) => vec![18, u8::from(*on)],
+        _ => vec![button(command)],
+    }
+}
+
+fn encode_input(command: &Command) -> Vec<u8> {
+    match command {
+        Command::Move(x, y) => pair(1, x.to_be_bytes(), y.to_be_bytes()),
+        Command::Scroll(n) => [&[2][..], &n.to_be_bytes()].concat(),
+        Command::Tap(x, y) => pair(3, x.to_be_bytes(), y.to_be_bytes()),
+        Command::Text(s) => [&[4][..], s.as_bytes()].concat(),
+        Command::Stream(on) => vec![5, u8::from(*on)],
+        _ => control(command),
+    }
+}
+fn encode_ticket(ticket: &super::Ticket) -> Vec<u8> {
+    let mut bytes = vec![133];
+    serde_json::to_writer(&mut bytes, ticket).expect("serializing string fields");
+    bytes
+}
+
+fn decode_ticket(bytes: &[u8]) -> io::Result<Message> {
+    let ticket: super::Ticket = serde_json::from_slice(bytes).map_err(invalid)?;
+    if !ticket.valid() {
+        return Err(invalid("ticket"));
+    }
+    Ok(Message::Paired(ticket))
+}
+
 fn status(reply: &Reply) -> Vec<u8> {
     match reply {
         Reply::Sent => vec![128],
@@ -183,6 +207,12 @@ mod tests {
     }
     #[test]
     fn fixed_vectors() {
+        assert_eq!(Message::Confirm.encode(), [134]);
+        assert_eq!(Message::decode(&[134]).unwrap(), Message::Confirm);
+        assert!(Message::decode(&[134, 1]).is_err());
+        for message in [Message::Stored, Message::Registered] {
+            assert_eq!(Message::decode(&message.encode()).unwrap(), message);
+        }
         for (cmd, bytes) in [
             (Command::Move(-1, 37), vec![1, 255, 255, 0, 37]),
             (Command::Stream(true), vec![5, 1]),

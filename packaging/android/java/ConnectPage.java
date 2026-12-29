@@ -6,7 +6,9 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.view.*;
 import android.widget.*;
-import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import com.kobaproduction.remote.PhoneService.Computer;
 
 final class ConnectPage {
     private final MainActivity host;
@@ -18,7 +20,18 @@ final class ConnectPage {
     private final LinearLayout primary, secondary;
     private LinearLayout computers, saved;
     private boolean timedOut;
-    private final Runnable timeout = () -> { timedOut = true; devices(); };
+    private final Map<String, TrustedComputers.Computer> sessions = new LinkedHashMap<>();
+    private Map<String, PhoneService.Listing> visible = new LinkedHashMap<>();
+    private void searchExpired() {
+        timedOut = true;
+        if (host.waitingForTap()) {
+            host.clearTap();
+            host.refresh();
+            message(R.string.nfc_not_found);
+        }
+        devices();
+    }
+    private final Runnable timeout = this::searchExpired;
 
     ConnectPage(MainActivity activity, Discovery discovery, AndroidUpdates updates, boolean settings) {
         host = activity;
@@ -91,11 +104,13 @@ final class ConnectPage {
                 ui.getString(R.string.scan_hint), host::scan);
         }
         row(secondary, R.drawable.ic_manual, ui.getString(R.string.manual),
-            ui.getString(R.string.manual_hint), () -> host.open(null, null));
+            ui.getString(R.string.manual_hint), () -> host.openManual(null));
         beginSearch();
     }
 
     private void restart() {
+        host.clearTap();
+        message(0);
         host.preferences.edit().putBoolean("discover", true).apply();
         discovery.stop();
         host.refresh();
@@ -111,47 +126,47 @@ final class ConnectPage {
 
     void devices() {
         if (computers == null) return;
-        savedDevices();
-        computers.removeAllViews();
-        for (Discovery.Computer pc : discovery.devices()) {
-            if ("trusted".equals(pc.auth) || pc.nfc() && !host.matches(pc)) continue;
-            String mode = pc.nfc() ? "NFC" : ui.getString(pc.password ? R.string.password : R.string.pin);
-            row(computers, R.drawable.ic_pc, pc.name, pc.ip + "  ·  " + mode, () -> host.open(pc, null));
+        sessions.clear();
+        for (TrustedComputers.Computer pc : host.trusted.devices()) sessions.put(pc.id, pc);
+        visible = PhoneService.visible(discovery.devices(), sessions.keySet());
+        showSessions();
+        showNearby();
+    }
+
+    private void showSessions() {
+        saved.removeAllViews();
+        for (TrustedComputers.Computer pc : sessions.values()) {
+            PhoneService.Listing found = visible.get(pc.id);
+            String detail = found != null ? ui.getString(found.pairingOnly() ? R.string.pair_available : R.string.saved_online)
+                : ui.getString(R.string.last_address) + " · " + pc.address;
+            row(saved, R.drawable.ic_pc, pc.name, detail, () -> host.select(found, pc));
         }
-        boolean empty = computers.getChildCount() == 0;
-        root.findViewById(R.id.empty).setVisibility(empty ? View.VISIBLE : View.GONE);
-        if (empty) emptyState();
+        root.findViewById(R.id.saved_group).setVisibility(sessions.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void showNearby() {
+        computers.removeAllViews();
+        for (PhoneService.Listing item : visible.values()) {
+            Computer pc = item.pairing;
+            if (pc == null || sessions.containsKey(pc.id)) continue;
+            int detail = pc.nearby() ? R.string.pc_online
+                : "password".equals(pc.auth) ? R.string.password : R.string.pin;
+            row(computers, R.drawable.ic_pc, pc.name, ui.getString(detail), () -> host.select(item, null));
+        }
+        boolean onlySessions = !visible.isEmpty() && computers.getChildCount() == 0;
+        TextView heading = root.findViewById(R.id.nearby_title);
+        heading.setText(onlySessions ? R.string.saved_pcs : R.string.nearby);
+        root.findViewById(R.id.saved_title).setVisibility(onlySessions ? View.GONE : View.VISIBLE);
+        root.findViewById(R.id.empty).setVisibility(visible.isEmpty() ? View.VISIBLE : View.GONE);
+        if (visible.isEmpty()) emptyState();
         else root.findViewById(R.id.refresh).setVisibility(View.VISIBLE);
     }
 
-    private void savedDevices() {
-        saved.removeAllViews();
-        for (TrustedComputers.Computer pc : host.trusted.devices()) {
-            String address = pc.address;
-            boolean found = false;
-            for (Discovery.Computer near : discovery.devices()) {
-                if (near.id.equals(pc.id) && "trusted".equals(near.auth)) {
-                    address = near.ip;
-                    found = true;
-                    break;
-                }
-            }
-            String target = address;
-            String detail = ui.getString(found ? R.string.available : R.string.last_address) + " · " + target;
-            row(saved, R.drawable.ic_pc, pc.name, detail, () -> savedDialog(pc, target));
-        }
-        root.findViewById(R.id.saved_group).setVisibility(saved.getChildCount() == 0 ? View.GONE : View.VISIBLE);
-    }
-
-    void savedDialog(TrustedComputers.Computer pc, String ip) {
-        new AlertDialog.Builder(ui).setTitle(pc.name).setMessage(ip)
-            .setNegativeButton(R.string.close, null)
-            .setPositiveButton(R.string.connect, (d,w) -> host.restore(pc, ip))
-            .setNeutralButton(R.string.forget, (d,w) -> new AlertDialog.Builder(ui)
-                .setTitle(pc.name).setMessage(R.string.forget_hint)
-                .setNegativeButton(R.string.close, null)
-                .setPositiveButton(R.string.forget, (v,i) -> host.trusted.forget(pc)).show())
-            .show();
+    void selectTag() {
+        String id = PhoneService.selected(discovery.devices(), host.tag);
+        if (id == null) return;
+        PhoneService.Listing target = visible.get(id);
+        if (target != null) host.select(target, sessions.get(id));
     }
 
     private void emptyState() {

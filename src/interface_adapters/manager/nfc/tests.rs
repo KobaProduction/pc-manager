@@ -23,12 +23,12 @@ fn phone_nfc_dispatches_one_activation_after_initial_snapshot() {
     let mut state = panel.state.clone();
     state.content = domain::nfc::ndef::encode(&[Record::phone(&[17; 32])]).unwrap();
     panel.apply_event(Event::Observed(state.clone()));
-    assert!(panel.take_tap().is_none());
+    assert!(!panel.take_tap());
     panel.request_phone();
     panel.apply_event(Event::Observed(state.clone()));
-    assert_eq!(panel.take_tap(), Some(format!("nfc:{}", "11".repeat(32))));
+    assert!(panel.take_tap());
     panel.apply_event(Event::Observed(state));
-    assert!(panel.take_tap().is_none());
+    assert!(!panel.take_tap());
 }
 
 fn render(context: &Context, panel: &mut NfcPanel, events: Vec<egui::Event>) {

@@ -17,6 +17,8 @@ mod panel;
 #[cfg(windows)]
 #[path = "integrations/phones.rs"]
 mod phones;
+#[cfg(windows)]
+pub(crate) use phones::permissions as phone_permissions;
 #[cfg(test)]
 #[path = "integrations/tests.rs"]
 mod tests;

@@ -1,35 +1,43 @@
 use super::{Locale, Manager, device_card, page_header};
 use eframe::egui::{self, Ui};
-use interprocess_communication::integrations::{IntegrationClient, PhoneEvent, PhoneGrants};
-use std::{io, net::Ipv4Addr, sync::mpsc, thread};
-use tokio::sync::oneshot;
+use interprocess_communication::integrations::{
+    IntegrationClient, PhoneEvent, PhoneGrants, PhoneMethod,
+};
+use std::{net::Ipv4Addr, sync::mpsc};
+#[path = "phone_worker.rs"]
+mod worker;
+use worker::Worker;
+#[cfg(test)]
+#[path = "phone_tests.rs"]
+mod tests;
+
+#[derive(Default, PartialEq, Eq)]
+enum Visibility {
+    #[default]
+    Starting,
+    Published,
+    Unavailable,
+}
 
 #[derive(Default)]
 pub(super) struct Panel {
-    address: Option<Ipv4Addr>,
-    grants: PhoneGrants,
-    mode: Method,
-    tag: Option<String>,
-    password: String,
+    options: Options,
+    draft: Option<Options>,
+    method: PhoneMethod,
     retry: Option<u8>,
-    direct_only: bool,
+    visibility: Visibility,
+    paused: bool,
+    show_qr: bool,
     qr: Option<qrcodegen::QrCode>,
     worker: Option<Worker>,
     event: Option<PhoneEvent>,
 }
 
-#[derive(Default, PartialEq, Eq)]
-enum Method {
-    #[default]
-    Code,
-    Password,
-    Nfc,
-}
-
-struct Worker {
-    _stop: oneshot::Sender<()>,
-    approval: Option<oneshot::Sender<()>>,
-    events: mpsc::Receiver<PhoneEvent>,
+#[derive(Default)]
+struct Options {
+    address: Option<Ipv4Addr>,
+    grants: PhoneGrants,
+    password: String,
 }
 
 impl Manager {
@@ -40,204 +48,242 @@ impl Manager {
     }
 
     pub(super) fn phone_tap(&mut self, ctx: &egui::Context) {
-        let Some(token) = self.nfc.as_mut().and_then(crate::nfc::NfcPanel::take_tap) else {
+        if !self
+            .nfc
+            .as_mut()
+            .is_some_and(crate::nfc::NfcPanel::take_tap)
+        {
             return;
-        };
-        if self.phone.worker.is_none() {
-            self.phone.tag = Some(token);
-            self.phone.mode = Method::Nfc;
-            self.page = super::Page::Phone;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                egui::UserAttentionType::Informational,
-            ));
         }
+        self.page = super::Page::Phone;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Informational,
+        ));
     }
 
     pub(super) fn phone_page(&mut self, ui: &mut Ui) {
-        let Some(channel) = self
-            .session
-            .as_ref()
-            .and_then(|session| session.integrations().ok())
-        else {
-            self.phone.stop();
-            return;
-        };
-        let Some(integrations) = &mut self.integrations else {
+        let channel = self.session.as_ref().and_then(|s| s.integrations().ok());
+        let (Some(integrations), Some(channel)) = (&mut self.integrations, channel) else {
+            self.phone.leave();
+            let text = self
+                .locale
+                .text("Service unavailable", "Служба сеансов недоступна");
+            ui.label(text);
             return;
         };
         let addresses = integrations.phone_addresses();
-        self.phone.show(ui, self.locale, &addresses, channel);
-        integrations.phones(ui, self.locale);
-        self.phone_nfc(ui);
-    }
-    fn phone_nfc(&mut self, ui: &mut Ui) {
-        if self.phone.worker.is_none()
-            && let Some(nfc) = &mut self.nfc
-        {
-            nfc.phone_card(ui, self.locale);
+        if !self.capture_layout && ui.input(|i| i.viewport().minimized) != Some(true) {
+            self.phone.receive();
+            self.phone.reconcile(&addresses);
+            self.phone.show(ui, self.locale, &addresses, channel);
         }
+        integrations.phones(ui, self.locale);
     }
 }
 
 impl Panel {
     pub(super) fn leave(&mut self) {
-        if self.mode != Method::Password {
-            self.stop();
-        }
+        *self = Self::default();
     }
-    pub(super) fn stop(&mut self) {
-        self.grants.power = false;
+
+    fn select(&mut self, method: PhoneMethod) {
         self.worker = None;
         self.event = None;
-        self.qr = None;
-        self.password.clear();
-        self.tag = None;
-        if self.mode == Method::Nfc {
-            self.mode = Method::Code;
-        }
+        self.method = method;
         self.retry = None;
-        self.direct_only = false;
+        self.visibility = Visibility::Starting;
+        self.paused = false;
+        self.show_qr = false;
+        self.qr = None;
     }
 
-    fn show(
-        &mut self,
-        ui: &mut Ui,
-        locale: Locale,
-        addresses: &[Ipv4Addr],
-        channel: IntegrationClient,
-    ) {
-        self.receive();
-        page_header(ui, locale.text("Phone", "Телефон"), |_| {});
-        ui.add_space(12.);
-        device_card(ui, |ui| {
-            ui.strong(locale.text("Add device", "Добавить устройство"));
-            ui.label(locale.text(
-                "Open Koba PC Manager on Android on the same local network.",
-                "Откройте Koba PC Manager на Android в той же локальной сети.",
-            ));
-            ui.add_space(8.);
-            if self.worker.is_some() {
-                self.active(ui, locale);
-            } else {
-                self.configure(ui, locale, addresses, channel);
-            }
-        });
-    }
-
-    fn configure(
-        &mut self,
-        ui: &mut Ui,
-        l: Locale,
-        addresses: &[Ipv4Addr],
-        channel: IntegrationClient,
-    ) {
-        if !self.address.is_some_and(|ip| addresses.contains(&ip)) {
-            self.address = addresses.first().copied();
+    fn reconcile(&mut self, addresses: &[Ipv4Addr]) {
+        if !self
+            .options
+            .address
+            .is_some_and(|ip| addresses.contains(&ip))
+        {
+            self.select(PhoneMethod::Nearby);
+            self.options.address = addresses.first().copied();
+            self.draft = None;
         }
-        let Some(ip) = self.address else {
+    }
+
+    #[cfg(test)]
+    fn idle_nearby(&self) -> bool {
+        matches!(self.method, PhoneMethod::Nearby)
+            && !self.paused
+            && matches!(self.event, None | Some(PhoneEvent::Waiting(_)))
+    }
+
+    fn show(&mut self, ui: &mut Ui, l: Locale, addresses: &[Ipv4Addr], channel: IntegrationClient) {
+        self.header(ui, l);
+        if self.worker.is_none()
+            && !self.paused
+            && let Some(ip) = self.options.address
+        {
+            self.start(channel, ip, ui.ctx());
+        }
+        device_card(ui, |ui| self.content(ui, l));
+        self.settings(ui, l, addresses);
+    }
+
+    fn password(&self) -> String {
+        match &self.method {
+            PhoneMethod::Password(value) => value.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui, l: Locale) {
+        let editing = page_header(ui, l.text("Phone", "Телефон"), |ui| {
+            let button = egui::Button::new(l.text("Settings", "Параметры"));
+            ui.add_enabled(
+                self.options.address.is_some()
+                    && !matches!(self.event, Some(PhoneEvent::Approval(..))),
+                button,
+            )
+            .clicked()
+        });
+        if editing {
+            self.draft = Some(Options {
+                address: self.options.address,
+                grants: self.options.grants,
+                password: self.password(),
+            });
+        }
+    }
+
+    fn start(&mut self, channel: IntegrationClient, address: Ipv4Addr, ctx: &egui::Context) {
+        let method = match &self.method {
+            PhoneMethod::Password(value) => PhoneMethod::Password(value.clone()),
+            PhoneMethod::Nearby => PhoneMethod::Nearby,
+            PhoneMethod::Code => PhoneMethod::Code,
+        };
+        let access = Access {
+            address,
+            grants: self.options.grants,
+            pairing: method,
+        };
+        match Worker::start(channel, access, ctx.clone()) {
+            Ok(worker) => self.worker = Some(worker),
+            Err(_) => self.update_event(PhoneEvent::Failed),
+        }
+    }
+
+    fn settings(&mut self, ui: &Ui, l: Locale, addresses: &[Ipv4Addr]) {
+        let Some(options) = self.draft.as_mut() else {
+            return;
+        };
+        let dialog = super::dialog(ui.ctx(), "phone-options", 390., |ui| {
+            options.edit(ui, l, addresses)
+        });
+        if dialog.inner
+            && let Some(mut updated) = self.draft.take()
+        {
+            let password = std::mem::take(&mut updated.password);
+            self.options = updated;
+            self.select(Options::method(password));
+            ui.ctx().request_repaint();
+        } else if dialog.should_close() {
+            self.draft = None;
+        }
+    }
+
+    fn content(&mut self, ui: &mut Ui, l: Locale) {
+        if self.options.address.is_none() {
             ui.label(l.text(
                 "No local IPv4 connection",
                 "Нет подключения к локальной сети IPv4",
             ));
             return;
-        };
-        self.options(ui, l, ip, addresses);
-        self.create(ui, l, channel, ip);
+        }
+        if let Some(PhoneEvent::Approval(name, number)) = &self.event {
+            if !Self::confirm(ui, l, name, *number, self.worker.as_mut()) {
+                self.select(PhoneMethod::Nearby);
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        self.current(ui, l);
     }
-    fn create(&mut self, ui: &mut Ui, l: Locale, channel: IntegrationClient, ip: Ipv4Addr) {
-        let trigger = self.tag.is_some() || self.method(ui, l);
-        if trigger {
-            let access = self.access(ip);
-            match Worker::start(channel, access, ui.ctx().clone()) {
-                Ok(worker) => self.worker = Some(worker),
-                Err(_) => self.update_event(PhoneEvent::Failed),
+
+    fn current(&mut self, ui: &mut Ui, l: Locale) {
+        match &self.event {
+            Some(PhoneEvent::Listening(pin)) => {
+                Self::invitation(ui, l, pin, &mut self.show_qr, self.qr.as_ref());
+            }
+            Some(PhoneEvent::Waiting(name)) => self.waiting(ui, l, name),
+            Some(event) => {
+                ui.label(Self::message(l, event));
+            }
+            None => {
+                ui.weak(l.text("Connecting…", "Подключаемся…"));
             }
         }
-        if let Some(event) = &self.event {
-            ui.label(Self::message(l, event));
-        }
+        self.actions(ui, l);
     }
-    fn access(&mut self, ip: Ipv4Addr) -> Access {
-        self.event = None;
-        self.retry = None;
-        self.direct_only = false;
-        Access {
-            address: self.address.unwrap_or(ip),
-            grants: self.grants,
-            password: self.tag.take().or_else(|| {
-                (self.mode == Method::Password).then(|| std::mem::take(&mut self.password))
-            }),
-        }
-    }
-    fn method(&mut self, ui: &mut Ui, l: Locale) -> bool {
-        ui.horizontal(|ui| {
-            let code = l.text("Code and QR", "Код и QR");
-            let password = l.text("Password", "Пароль");
-            ui.selectable_value(&mut self.mode, Method::Code, code);
-            ui.selectable_value(&mut self.mode, Method::Password, password);
+
+    fn waiting(&self, ui: &mut Ui, l: Locale, name: &str) {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(name);
+            if self.visibility == Visibility::Published {
+                ui.weak(l.text("Visible on the local network", "Виден в локальной сети"));
+            }
         });
-        if self.mode == Method::Password {
-            return self.password_input(ui, l);
+        if matches!(self.method, PhoneMethod::Password(_)) {
+            ui.label(l.text("Connect with your password", "Подключение по паролю"));
         }
-        self.password.clear();
-        ui.button(l.text("Create code and QR", "Создать код и QR"))
-            .clicked()
     }
-    fn password_input(&mut self, ui: &mut Ui, l: Locale) -> bool {
-        ui.weak(l.text(
-            "Enter the same password on the phone for initial pairing.",
-            "Для первого подключения введите этот же пароль на телефоне.",
-        ));
-        ui.add(
-            egui::TextEdit::singleline(&mut self.password)
-                .password(true)
-                .char_limit(128)
-                .hint_text(l.text("At least 12 characters", "От 12 символов")),
-        );
-        let valid = self.password.chars().count() >= 12
-            && self.password.trim() == self.password
-            && !self.password.chars().any(char::is_control);
-        ui.add_enabled(
-            valid,
-            egui::Button::new(l.text("Start pairing", "Начать сопряжение")),
-        )
-        .clicked()
+
+    fn actions(&mut self, ui: &mut Ui, l: Locale) {
+        if let Some(left) = self.retry {
+            ui.label(format!(
+                "{} {left}",
+                l.text("Attempts left", "Осталось попыток")
+            ));
+        }
+        if self.visibility == Visibility::Unavailable {
+            ui.label(l.text(
+                "Discovery unavailable. Use a code or QR.",
+                "Поиск недоступен. Используйте код или QR.",
+            ));
+        }
+        self.manual_hint(ui, l);
+        self.switch_method(ui, l);
     }
-    fn options(&mut self, ui: &mut Ui, l: Locale, ip: Ipv4Addr, addresses: &[Ipv4Addr]) {
-        ui.horizontal(|ui| {
-            ui.label(l.text("Computer address", "Адрес компьютера"));
-            egui::ComboBox::from_id_salt("phone-address")
-                .selected_text(ip.to_string())
-                .show_ui(ui, |ui| {
-                    for value in addresses {
-                        ui.selectable_value(&mut self.address, Some(*value), value.to_string());
-                    }
-                });
-        });
-        self.permissions(ui, l);
-        ui.add_space(8.);
+
+    fn manual_hint(&self, ui: &mut Ui, l: Locale) {
+        if !matches!(self.method, PhoneMethod::Nearby)
+            && let Some(ip) = self.options.address
+        {
+            ui.weak(format!(
+                "{}   {ip}",
+                l.text("Manual connection", "Для ручного подключения")
+            ));
+        }
     }
-    fn permissions(&mut self, ui: &mut Ui, l: Locale) {
-        ui.checkbox(
-            &mut self.grants.screen,
-            l.text(
-                "Share the primary screen and allow taps",
-                "Передавать основной экран и разрешить нажатия",
-            ),
-        );
-        ui.checkbox(
-            &mut self.grants.power,
-            l.text(
-                "Allow sleep and shutdown",
-                "Разрешить сон и выключение компьютера",
-            ),
-        );
-        ui.weak(l.text(
-            "Paired devices can reconnect until you revoke access.",
-            "Устройство сможет подключаться без кода, пока вы не отзовёте доступ.",
-        ));
+
+    fn switch_method(&mut self, ui: &mut Ui, l: Locale) {
+        let code = !self.paused && matches!(self.method, PhoneMethod::Nearby);
+        let label = if self.paused {
+            l.text("Retry", "Повторить")
+        } else if code {
+            l.text("Show code", "Показать код")
+        } else {
+            l.text("Back to nearby devices", "К устройствам рядом")
+        };
+        if ui.button(label).clicked() {
+            self.select(if code {
+                PhoneMethod::Code
+            } else {
+                PhoneMethod::Nearby
+            });
+            ui.ctx().request_repaint();
+        }
     }
+
     fn message(l: Locale, event: &PhoneEvent) -> &'static str {
         match event {
             PhoneEvent::TooManyAttempts => l.text("Too many attempts.", "Попытки исчерпаны."),
@@ -254,10 +300,17 @@ impl Panel {
             ),
         }
     }
-    fn invitation(&self, ui: &mut Ui, l: Locale, pin: &str) {
-        if let Some(ip) = self.address {
-            ui.label(format!("{}   {ip}", l.text("Address", "Адрес")));
-        }
+    fn invitation(
+        ui: &mut Ui,
+        l: Locale,
+        pin: &str,
+        show: &mut bool,
+        qr: Option<&qrcodegen::QrCode>,
+    ) {
+        ui.label(l.text(
+            "Select this PC under Nearby devices on Android and enter the code.",
+            "Выберите этот ПК в разделе «Устройства рядом» на Android и введите код.",
+        ));
         ui.label(
             egui::RichText::new(
                 pin.split_at_checked(5)
@@ -266,80 +319,42 @@ impl Panel {
             .monospace()
             .size(28.),
         );
-        if let Some(qr) = &self.qr {
+        ui.toggle_value(show, l.text("QR code", "QR-код"));
+        if *show && let Some(qr) = qr {
             paint_qr(ui, qr);
         }
-        ui.weak(l.text(
-            "Scan in the Android app or enter the code within two minutes.",
-            "Сканируйте в приложении или введите код в течение двух минут.",
-        ));
     }
-    fn active(&mut self, ui: &mut Ui, l: Locale) {
-        match &self.event {
-            Some(PhoneEvent::Listening(pin)) => self.invitation(ui, l, pin),
-            Some(PhoneEvent::Approval(peer, number)) => self.confirm(ui, l, *peer, *number),
-            Some(PhoneEvent::Waiting) => self.waiting(ui, l),
-            _ => {
-                ui.spinner();
-            }
-        }
-        self.hint(ui, l);
-        if ui
-            .button(l.text("Cancel pairing", "Отменить сопряжение"))
-            .clicked()
-        {
-            self.stop();
-        }
-    }
-    fn confirm(&mut self, ui: &mut Ui, l: Locale, peer: Ipv4Addr, number: u32) {
-        ui.strong(format!("{}  {peer}", l.text("Phone", "Телефон")));
-        ui.label(l.text(
-            "Only confirm if the numbers match",
-            "Подтвердите, только если на телефоне то же число",
-        ));
+    fn confirm(
+        ui: &mut Ui,
+        l: Locale,
+        name: &str,
+        number: u32,
+        worker: Option<&mut Worker>,
+    ) -> bool {
+        ui.strong(name);
+        ui.label(l.text("Compare both numbers", "Сверьте цифры с телефоном"));
         ui.heading(format!("{number:06}"));
-        self.confirm_button(ui, l);
-    }
-    fn confirm_button(&mut self, ui: &mut Ui, l: Locale) {
-        if ui
-            .button(l.text("Confirm connection", "Подтвердить подключение"))
-            .clicked()
-            && let Some(tx) = self.worker.as_mut().and_then(|w| w.approval.take())
-        {
-            let _ = tx.send(());
-        }
-    }
-    fn waiting(&self, ui: &mut Ui, l: Locale) {
-        ui.label(if self.mode == Method::Nfc {
-            l.text("Confirm on your phone", "Подтвердите на телефоне")
-        } else {
-            l.text("Waiting for password", "Ожидание подключения по паролю")
-        });
-        if let Some(ip) = self.address {
-            ui.monospace(ip.to_string());
-        }
-        if self.direct_only {
-            ui.label(l.text(
-                "Discovery off. Connect by IP.",
-                "Поиск отключён. Подключайтесь по IP.",
-            ));
-        }
-    }
-    fn hint(&self, ui: &mut Ui, l: Locale) {
-        if let Some(left) = self.retry {
-            let label = l.text("Attempts left", "Осталось попыток");
-            ui.label(format!("{label} {left}"));
-        }
-        ui.weak(l.text(
-            "After pairing, reconnect from My computers on Android.",
-            "После сопряжения подключайтесь из раздела «Мои компьютеры» на Android.",
-        ));
+        let Some(worker) = worker else { return false };
+        ui.horizontal_wrapped(|ui| {
+            if worker.approval.is_none() {
+                ui.weak(l.text("Waiting for the phone…", "Ждём подтверждения на телефоне…"));
+            } else if ui
+                .button(l.text("Numbers match", "Цифры совпадают"))
+                .clicked()
+                && let Some(tx) = worker.approval.take()
+            {
+                let _ = tx.send(());
+            }
+            !ui.button(l.text("Decline", "Отклонить")).clicked()
+        })
+        .inner
     }
 
     fn receive(&mut self) {
         while let Some(worker) = &self.worker {
             match worker.events.try_recv() {
-                Ok(PhoneEvent::DiscoveryFailed) => self.direct_only = true,
+                Ok(PhoneEvent::DiscoveryFailed) => self.visibility = Visibility::Unavailable,
+                Ok(PhoneEvent::Published) => self.visibility = Visibility::Published,
                 Ok(PhoneEvent::Retry(left)) => self.retry = Some(left),
                 Ok(event) => self.update_event(event),
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -347,30 +362,101 @@ impl Panel {
             }
         }
     }
+
     fn update_event(&mut self, event: PhoneEvent) {
-        self.qr = None;
-        self.retry = None;
-        match &event {
-            PhoneEvent::Listening(code) => {
-                self.qr = self.address.and_then(|ip| invitation_qr(ip, code));
-            }
-            PhoneEvent::Waiting | PhoneEvent::Approval(..) => {}
-            _ => {
-                self.worker = None;
-                self.grants.power = false;
-                if self.mode == Method::Nfc {
-                    self.mode = Method::Code;
+        if matches!(event, PhoneEvent::Expired | PhoneEvent::Saved) {
+            let method = match std::mem::take(&mut self.method) {
+                password @ PhoneMethod::Password(_) if matches!(event, PhoneEvent::Saved) => {
+                    password
                 }
+                _ => PhoneMethod::Nearby,
+            };
+            self.select(method);
+            return;
+        }
+        self.prepare_event(&event);
+        self.event = Some(event);
+    }
+
+    fn prepare_event(&mut self, event: &PhoneEvent) {
+        match event {
+            PhoneEvent::Listening(code) => {
+                self.qr = self.options.address.and_then(|ip| invitation_qr(ip, code));
+            }
+            PhoneEvent::Approval(..) => {
+                self.draft = None;
+                self.retry = None;
+            }
+            PhoneEvent::Waiting(_) => {}
+            _ => {
+                self.select(PhoneMethod::Nearby);
+                self.paused = true;
             }
         }
-        self.event = Some(event);
     }
 }
 
+impl Options {
+    fn method(password: String) -> PhoneMethod {
+        if password.is_empty() {
+            PhoneMethod::Nearby
+        } else {
+            PhoneMethod::Password(password)
+        }
+    }
+
+    fn password(&mut self, ui: &mut Ui, l: Locale) -> bool {
+        ui.label(l.text(
+            "Optional pairing password",
+            "Пароль для подключения (необязательно)",
+        ));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.password)
+                .password(true)
+                .char_limit(128)
+                .hint_text(l.text("At least 12 characters", "От 12 символов")),
+        );
+        self.password.is_empty()
+            || (self.password.chars().count() >= 12
+                && self.password.trim() == self.password
+                && !self.password.chars().any(char::is_control))
+    }
+
+    fn edit(&mut self, ui: &mut Ui, l: Locale, addresses: &[Ipv4Addr]) -> bool {
+        ui.heading(l.text("Connection settings", "Параметры подключения"));
+        self.network(ui, l, addresses);
+        ui.separator();
+        ui.strong(l.text("New device permissions", "Права новых устройств"));
+        crate::integrations::phone_permissions(ui, l, &mut self.grants);
+        ui.separator();
+        let valid = self.password(ui, l);
+        ui.horizontal(|ui| {
+            if ui.button(l.text("Close", "Закрыть")).clicked() {
+                ui.close();
+            }
+            ui.add_enabled(valid, egui::Button::new(l.text("Apply", "Применить")))
+                .clicked()
+        })
+        .inner
+    }
+
+    fn network(&mut self, ui: &mut Ui, l: Locale, addresses: &[Ipv4Addr]) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(l.text("Computer address", "Адрес компьютера"));
+            egui::ComboBox::from_id_salt("phone-address")
+                .selected_text(self.address.map(|ip| ip.to_string()).unwrap_or_default())
+                .show_ui(ui, |ui| {
+                    for ip in addresses {
+                        ui.selectable_value(&mut self.address, Some(*ip), ip.to_string());
+                    }
+                });
+        });
+    }
+}
 struct Access {
     address: Ipv4Addr,
     grants: PhoneGrants,
-    password: Option<String>,
+    pairing: PhoneMethod,
 }
 fn invitation_qr(ip: Ipv4Addr, pin: &str) -> Option<qrcodegen::QrCode> {
     qrcodegen::QrCode::encode_text(
@@ -403,70 +489,6 @@ fn paint_modules(ui: &Ui, qr: &qrcodegen::QrCode, area: egui::Rect, unit: f32) {
                     0.,
                     egui::Color32::BLACK,
                 );
-            }
-        }
-    }
-}
-
-impl Worker {
-    fn start(client: IntegrationClient, access: Access, ctx: egui::Context) -> io::Result<Self> {
-        let (approve, consent) = oneshot::channel();
-        let (stop, cancel) = oneshot::channel();
-        let (sender, events) = mpsc::channel();
-        thread::Builder::new()
-            .name("phone-lease".to_owned())
-            .spawn(move || {
-                let task = cancel_on_drop(cancel, watch(client, access, &sender, &ctx, consent));
-                let result = worker_runtime().and_then(|rt| rt.block_on(task));
-                if result.is_err() {
-                    let _ = sender.send(PhoneEvent::Failed);
-                }
-                ctx.request_repaint();
-            })?;
-        Ok(Self {
-            _stop: stop,
-            approval: Some(approve),
-            events,
-        })
-    }
-}
-
-async fn cancel_on_drop(
-    cancel: oneshot::Receiver<()>,
-    task: impl Future<Output = io::Result<()>>,
-) -> io::Result<()> {
-    tokio::select! {
-        biased;
-        _=cancel=>Ok(()),
-        result=task=>result,
-    }
-}
-fn worker_runtime() -> io::Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-}
-async fn watch(
-    client: IntegrationClient,
-    access: Access,
-    sender: &mpsc::Sender<PhoneEvent>,
-    ctx: &egui::Context,
-    mut consent: oneshot::Receiver<()>,
-) -> io::Result<()> {
-    let mut lease = client
-        .phone(access.address, access.grants, access.password)
-        .await?;
-    loop {
-        let event = lease.next_event().await?;
-        let pending = matches!(event, PhoneEvent::Approval(..));
-        if sender.send(event).is_err() {
-            return Ok(());
-        }
-        ctx.request_repaint();
-        if pending {
-            tokio::select! {
-                result=&mut consent=>{result.map_err(io::Error::other)?;lease.approve().await?;}
-                _=lease.next_event()=>return Err(io::ErrorKind::TimedOut.into()),
             }
         }
     }

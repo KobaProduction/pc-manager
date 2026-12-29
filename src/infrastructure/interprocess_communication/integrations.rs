@@ -194,7 +194,7 @@ enum WireRequest {
     Phone {
         address: std::net::Ipv4Addr,
         grants: PhoneGrants,
-        password: Option<String>,
+        pairing: PhoneMethod,
     },
     PairingCode,
 }
@@ -336,7 +336,8 @@ mod host;
 mod phone;
 #[cfg(windows)]
 pub use phone::{
-    PhoneChange, PhoneControls, PhoneDevice, PhoneEvent, PhoneGrants, PhoneLease, PhoneRequest,
+    PhoneChange, PhoneControls, PhoneDevice, PhoneEvent, PhoneGrants, PhoneLease, PhoneMethod,
+    PhoneRequest,
 };
 
 #[cfg(any(windows, target_os = "linux"))]

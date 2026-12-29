@@ -29,21 +29,41 @@ impl Announcement {
     }
 
     #[cfg(windows)]
-    pub(super) fn phone(device: &Device, address: Ipv4Addr, auth: &str) -> io::Result<Self> {
+    pub(super) fn phone(
+        device: &Device,
+        address: Ipv4Addr,
+        auth: &str,
+        tag: Option<[u8; 8]>,
+    ) -> io::Result<Self> {
         let mut result = Self::new(device, address, phone_protocol::PORT)?;
         result.service = "_koba-phone._tcp.local";
-        let prefix = if auth == "trusted" {
-            result.port = phone_protocol::RESUME_PORT;
-            "trusted"
-        } else {
-            "phone"
-        };
+        // A goodbye for a previous method must not evict the current service.
+        let prefix = result.phone_role(auth)?;
         let label = device.id.get(..8).ok_or_else(malformed)?;
-        result.instance = format!("{prefix}-{label}.{}", result.service);
-        result.host = format!("{prefix}-{label}.local");
+        let tag = tag.map(u64::from_be_bytes);
+        let suffix = tag.map_or_else(String::new, |hint| format!("-{hint:016x}"));
+        result.instance = format!("{prefix}-{label}{suffix}.{}", result.service);
+        result.host = format!("{prefix}-{label}{suffix}.local");
         txt(&mut result.text, &format!("auth={auth}"));
+        if let Some(hint) = tag {
+            txt(&mut result.text, &format!("tap={hint:016x}"));
+        }
         txt(&mut result.text, "v=2");
         Ok(result)
+    }
+
+    #[cfg(windows)]
+    fn phone_role(&mut self, auth: &str) -> io::Result<&'static str> {
+        match auth {
+            "trusted" => {
+                self.port = phone_protocol::RESUME_PORT;
+                Ok("trusted")
+            }
+            "code" => Ok("phone"),
+            "password" => Ok("password"),
+            "nearby" => Ok("nearby"),
+            _ => Err(malformed()),
+        }
     }
 
     pub(super) fn response(&self, ttl: u32, echo: Option<&[u8]>) -> io::Result<Vec<u8>> {
@@ -336,16 +356,39 @@ mod tests {
             id: "12345678".into(),
             name: "Test".into(),
         };
-        let phone =
-            Announcement::phone(&device, Ipv4Addr::LOCALHOST, "nfc-0123456789abcdef").unwrap();
+        let hint = Some(0x0123_4567_89ab_cdef_u64.to_be_bytes());
+        let phone = Announcement::phone(&device, Ipv4Addr::LOCALHOST, "nearby", hint).unwrap();
+        let plain = Announcement::phone(&device, Ipv4Addr::LOCALHOST, "nearby", None).unwrap();
+        assert_ne!(plain.instance, phone.instance);
         assert!(phone.question(&query()).is_none());
         assert!(phone.matches("_koba-phone._tcp.local", 12));
         assert_eq!(phone.port, 9173);
         let packet = phone.response(120, None).unwrap();
-        let auth = b"auth=nfc-0123456789abcdef";
+        let auth = b"auth=nearby";
+        let tap = b"tap=0123456789abcdef";
+        assert!(packet.windows(tap.len()).any(|x| x == tap));
         assert!(packet.windows(auth.len()).any(|x| x == auth));
         check_records(&packet, 12, 120, true);
     }
+    #[test]
+    #[cfg(windows)]
+    fn phone_modes_do_not_replace_each_others_dns_records() {
+        let device = Device {
+            id: "ab".repeat(32),
+            name: "Laptop".into(),
+        };
+        let ip = Ipv4Addr::new(192, 168, 1, 25);
+        let modes = ["code", "password", "nearby", "trusted"];
+        let services = modes.map(|auth| Announcement::phone(&device, ip, auth, None).unwrap());
+        for (index, service) in services.iter().enumerate() {
+            for other in &services[..index] {
+                assert_ne!(service.instance, other.instance);
+                assert_ne!(service.host, other.host);
+            }
+        }
+        assert_eq!(services[3].port, phone_protocol::RESUME_PORT);
+    }
+
     #[test]
     fn direct_query_echoes_id_and_question_without_cache_flush() {
         let service = announcement();

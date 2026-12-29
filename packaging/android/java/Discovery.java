@@ -2,20 +2,17 @@ package com.kobaproduction.remote;
 
 import android.content.Context;
 import android.net.nsd.*;
+import android.net.wifi.WifiManager;
 import android.os.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import com.kobaproduction.remote.PhoneService.Computer;
 
 final class Discovery {
     static final String TYPE="_koba-phone._tcp.";
-    static final class Computer {
-        final String name,ip,auth,id;
-        final boolean password;
-        boolean nfc(){return auth.startsWith("nfc-");}
-        Computer(String label,String address,String mode,String id){this.id=id;name=label;ip=address;auth=mode;password="password".equals(mode);}
-    }
     private final NsdManager nsd;
+    private final WifiManager.MulticastLock multicast;
     private final Runnable changed;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final Map<String,Computer> pcs=new LinkedHashMap<>();
@@ -28,6 +25,8 @@ final class Discovery {
     Discovery(Context ctx,Runnable changed){
         this.changed=changed;
         nsd=ctx.getSystemService(NsdManager.class);
+        WifiManager wifi=ctx.getApplicationContext().getSystemService(WifiManager.class);
+        multicast=wifi==null ? null : wifi.createMulticastLock("pc-manager-discovery");
     }
     Collection<Computer> devices(){return pcs.values();}
     void start(){
@@ -43,7 +42,8 @@ final class Discovery {
             }
             public void onServiceFound(NsdServiceInfo info) {
                 ui.post(()->{
-                    if(session!=generation || pending.size()+pcs.size()>=24) return;
+                    if(session!=generation || (pending.size()+pcs.size()>=24
+                        && !pcs.containsKey(info.getServiceName()))) return;
                     pending.put(info.getServiceName(),info);
                     next(session);
                 });
@@ -57,6 +57,10 @@ final class Discovery {
                 });
             }
         };
+        // Some Wi-Fi drivers filter multicast even while the NSD browser is active.
+        if (multicast != null) {
+            try { multicast.acquire(); } catch (SecurityException unavailable) { /* NSD may still work. */ }
+        }
         try{ nsd.discoverServices(TYPE,NsdManager.PROTOCOL_DNS_SD,listener); }
         catch(RuntimeException e){error();}
     }
@@ -64,6 +68,7 @@ final class Discovery {
         if(listener==null)return;
         ++generation;
         try { nsd.stopServiceDiscovery(listener); } catch(RuntimeException ignored){}
+        if (multicast != null && multicast.isHeld()) multicast.release();
         listener=null;
         pcs.clear();
         pending.clear();
@@ -93,7 +98,11 @@ final class Discovery {
         if(session!=generation || resolving!=info)return;
         resolving=null;
         String key=info.getServiceName();
-        if(pending.remove(key,info) && pc!=null){pcs.put(key,pc);changed.run();}
+        if (pending.remove(key, info) && pc != null) {
+            pcs.remove(key);
+            pcs.put(key, pc);
+            changed.run();
+        }
         next(session);
     }
     private static String attr(NsdServiceInfo info,String name){
@@ -102,16 +111,13 @@ final class Discovery {
     }
     @SuppressWarnings("deprecation")
     private static Computer parse(NsdServiceInfo info){
-        InetAddress host=info.getHost();
+        String address = PhoneService.localAddress(Build.VERSION.SDK_INT >= 34
+            ? info.getHostAddresses() : Collections.singletonList(info.getHost()));
         String auth=attr(info,"auth");
         String id=attr(info,"id");
-        boolean trusted="trusted".equals(auth);
-        if(!(host instanceof Inet4Address) || !host.isSiteLocalAddress() || info.getPort()!=(trusted?9174:9173)
-            || !"2".equals(attr(info,"v"))) return null;
-        if(trusted ? !id.matches("[0-9a-f]{64}") :
-            !("code".equals(auth)||"password".equals(auth)||auth.matches("nfc-[0-9a-f]{16}"))) return null;
+        if (address == null || !PhoneService.accepts(attr(info,"v"),info.getPort(),auth,id)) return null;
         String label=attr(info,"name").replaceAll("[\\p{C}]","").trim();
         if(label.length()>48)label=label.substring(0,48);
-        return new Computer(label.isEmpty()?"PC":label,host.getHostAddress(),auth,id);
+        return new Computer(label.isEmpty()?"PC":label,address,auth,id,attr(info,"tap"));
     }
 }

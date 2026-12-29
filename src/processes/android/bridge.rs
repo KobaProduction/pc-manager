@@ -15,8 +15,10 @@ use std::{
 };
 
 pub(super) enum Request {
-    Connect(Ipv4Addr, Login),
-    Disconnect,
+    Connect(i32, Ipv4Addr, Login),
+    Disconnect(i32),
+    Confirm(i32, u32),
+    Stored(i32),
     Language(bool),
     Key(phone_protocol::Command),
     Sizes(super::pad::Sizes),
@@ -29,6 +31,7 @@ struct Mailbox {
 }
 static UI: Mutex<Option<Mailbox>> = Mutex::new(None);
 pub(super) struct Bridge {
+    pub attempt: i32,
     app: AndroidApp,
     events: mpsc::Receiver<Request>,
 }
@@ -39,7 +42,11 @@ impl Bridge {
             sender,
             context: ctx.clone(),
         });
-        let bridge = Self { app, events };
+        let bridge = Self {
+            app,
+            events,
+            attempt: 0,
+        };
         bridge.status(0);
         bridge
     }
@@ -54,20 +61,26 @@ impl Bridge {
     }
     pub fn remember(&self, ticket: phone_protocol::Ticket) {
         let app = self.app.clone();
+        let attempt = self.attempt;
         self.app.run_on_java_main_thread(Box::new(move || {
-            if save_ticket(&app, &ticket).is_err() {
-                let _ = notify(&app, "saveFailed", 0);
+            if save_ticket(&app, attempt, &ticket).is_err() {
+                let _ = notify(&app, attempt, "saveFailed", 0);
             }
         }));
     }
     fn notify(&self, method: &'static str, status: i32) {
         let app = self.app.clone();
+        let attempt = self.attempt;
         self.app.run_on_java_main_thread(Box::new(move || {
-            let _ = notify(&app, method, status);
+            let _ = notify(&app, attempt, method, status);
         }));
     }
 }
-fn save_ticket(app: &AndroidApp, ticket: &phone_protocol::Ticket) -> jni::errors::Result<()> {
+fn save_ticket(
+    app: &AndroidApp,
+    attempt: i32,
+    ticket: &phone_protocol::Ticket,
+) -> jni::errors::Result<()> {
     // All Java references are scoped to this NativeActivity callback.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast())? };
     let mut env = vm.get_env()?;
@@ -76,24 +89,28 @@ fn save_ticket(app: &AndroidApp, ticket: &phone_protocol::Ticket) -> jni::errors
     let strings = args.map(|value| env.new_string(value));
     let [computer, name, id, key] = strings;
     let values = [computer?, name?, id?, key?];
-    let params = values
-        .each_ref()
-        .map(|value| JValue::Object(value.as_ref()));
+    let mut params = vec![JValue::Int(attempt)];
+    params.extend(values.iter().map(|value| JValue::Object(value.as_ref())));
     env.call_method(
         &*activity,
         "rememberDevice",
-        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
         &params,
     )?;
     Ok(())
 }
-fn notify(app: &AndroidApp, method: &str, status: i32) -> jni::errors::Result<()> {
+fn notify(app: &AndroidApp, attempt: i32, method: &str, status: i32) -> jni::errors::Result<()> {
     // SAFETY: pointers belong to the live NativeActivity on its main thread.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast())? };
     let mut env = vm.get_env()?;
     let activity = ManuallyDrop::new(unsafe { JObject::from_raw(app.activity_as_ptr().cast()) });
     if env
-        .call_method(&*activity, method, "(I)V", &[JValue::Int(status)])
+        .call_method(
+            &*activity,
+            method,
+            "(II)V",
+            &[JValue::Int(attempt), JValue::Int(status)],
+        )
         .is_err()
     {
         env.exception_clear()?;
@@ -115,22 +132,49 @@ extern "system" fn Java_com_kobaproduction_remote_MainActivity_control(
     _env: JNIEnv,
     _object: JObject,
     action: jint,
+    id: jint,
 ) {
     let _ = post(if action == 0 {
-        Request::Disconnect
+        Request::Disconnect(id)
     } else {
         Request::Language(action == 2)
     });
 }
 
 #[unsafe(no_mangle)]
+extern "system" fn Java_com_kobaproduction_remote_MainActivity_confirm(
+    _env: JNIEnv,
+    _object: JObject,
+    number: jint,
+    id: jint,
+) -> jboolean {
+    u8::from(u32::try_from(number).is_ok_and(|value| post(Request::Confirm(id, value))))
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_kobaproduction_remote_MainActivity_stored(
+    _env: JNIEnv,
+    _object: JObject,
+    id: jint,
+) -> jboolean {
+    u8::from(post(Request::Stored(id)))
+}
+
+fn attempt(env: &mut JNIEnv, activity: &JObject) -> jni::errors::Result<i32> {
+    env.get_field(activity, "attempt", "I")?.i()
+}
+
+#[unsafe(no_mangle)]
 extern "system" fn Java_com_kobaproduction_remote_MainActivity_pair(
     mut env: JNIEnv,
-    _object: JObject,
+    activity: JObject,
     address: JString,
     secret: JString,
     password: jboolean,
 ) -> jboolean {
+    let Ok(id) = attempt(&mut env, &activity) else {
+        return 0;
+    };
     let (Ok(address), Ok(key)) = (env.get_string(&address), env.get_string(&secret)) else {
         return 0;
     };
@@ -140,7 +184,7 @@ extern "system" fn Java_com_kobaproduction_remote_MainActivity_pair(
         return 0;
     };
     let name = phone_model(&mut env).unwrap_or_else(|| "Android".into());
-    u8::from(post(Request::Connect(ip, Login::Invite(pin, name))))
+    u8::from(post(Request::Connect(id, ip, Login::Invite(pin, name))))
 }
 
 #[unsafe(no_mangle)]
@@ -182,11 +226,14 @@ fn phone_model(env: &mut JNIEnv) -> Option<String> {
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_kobaproduction_remote_MainActivity_resumeDevice(
     mut env: JNIEnv,
-    _object: JObject,
+    activity: JObject,
     address: JString,
     id: JString,
     key: JString,
 ) -> jboolean {
+    let Ok(generation) = attempt(&mut env, &activity) else {
+        return 0;
+    };
     let (Ok(address), Ok(id), Ok(key)) = (
         env.get_string(&address),
         env.get_string(&id),
@@ -195,9 +242,9 @@ extern "system" fn Java_com_kobaproduction_remote_MainActivity_resumeDevice(
         return 0;
     };
     let (id, key) = (String::from(id), String::from(key));
-    u8::from(restore(&String::from(address), id, key))
+    u8::from(restore(generation, &String::from(address), id, key))
 }
-fn restore(address: &str, id: String, key: String) -> bool {
+fn restore(generation: i32, address: &str, id: String, key: String) -> bool {
     let Some(ip) = address
         .parse::<Ipv4Addr>()
         .ok()
@@ -211,5 +258,5 @@ fn restore(address: &str, id: String, key: String) -> bool {
     {
         return false;
     }
-    post(Request::Connect(ip, Login::Saved(id, key)))
+    post(Request::Connect(generation, ip, Login::Saved(id, key)))
 }

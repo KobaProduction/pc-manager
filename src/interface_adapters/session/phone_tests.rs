@@ -49,10 +49,10 @@ async fn pair(screen: bool) -> (Endpoint, Endpoint) {
         .unwrap();
     let (pc, _) = socket.accept().await.unwrap();
     let code = invitation().unwrap();
-    let grants = phone_protocol::Grants {
+    let grants = protocol_grants(PhoneGrants {
         screen,
-        power: false,
-    };
+        ..PhoneGrants::default()
+    });
     let (a, b) = tokio::join!(
         Endpoint::connect(pc, &code, Some(grants)),
         Endpoint::connect(mobile, &code, None)
@@ -64,7 +64,7 @@ fn request(screen: bool) -> (PhoneRequest, tokio::sync::mpsc::Receiver<PhoneEven
     (
         PhoneRequest {
             events,
-            password: None,
+            pairing: PhoneMethod::Nearby,
             approval: None,
             address: Ipv4Addr::LOCALHOST,
             grants: interprocess_communication::integrations::PhoneGrants {
@@ -147,25 +147,54 @@ async fn phone_control_only_rejects_screen_and_taps() {
 }
 
 #[tokio::test]
-async fn phone_nfc_requires_consent_before_sending_ready() {
-    let (host, mut mobile) = pair(false).await;
+async fn disconnect_after_confirmation_does_not_wait_for_local_consent() {
+    let (mut host, mobile) = pair(false).await;
+    let (_approval, consent) = tokio::sync::oneshot::channel();
+    mobile.send.send(Message::Confirm).await.unwrap();
+    let pending = confirm_phone(consent, &mut host);
+    tokio::pin!(pending);
+    assert!(
+        timeout(Duration::from_millis(150), &mut pending)
+            .await
+            .is_err()
+    );
+    drop(mobile);
+    assert!(
+        timeout(Duration::from_secs(4), pending)
+            .await
+            .unwrap()
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn phone_nearby_requires_consent_before_sending_ready() {
+    let (mut host, mut mobile) = pair(false).await;
     assert_eq!(host.comparison, mobile.comparison);
     let (approve, consent) = tokio::sync::oneshot::channel();
     drop(approve);
-    let denied = confirm_phone(consent, &host).await.unwrap_err();
+    let denied = confirm_phone(consent, &mut host).await.unwrap_err();
     assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
     let (approve, consent) = tokio::sync::oneshot::channel();
-    let client = async {
-        assert!(
-            timeout(Duration::from_millis(50), mobile.receive.recv())
-                .await
-                .is_err()
-        );
-        approve.send(()).unwrap();
-        expect(&mut mobile, Reply::Sent).await;
-    };
-    let (result, ()) = tokio::join!(confirm_phone(consent, &host), client);
+    let client = approve_mobile(&mut mobile, approve);
+    let (result, ()) = tokio::join!(confirm_phone(consent, &mut host), client);
     result.unwrap();
+}
+
+async fn approve_mobile(mobile: &mut Endpoint, approve: tokio::sync::oneshot::Sender<()>) {
+    assert!(
+        timeout(Duration::from_millis(50), mobile.receive.recv())
+            .await
+            .is_err()
+    );
+    approve.send(()).unwrap();
+    assert!(
+        timeout(Duration::from_millis(50), mobile.receive.recv())
+            .await
+            .is_err()
+    );
+    mobile.send.send(Message::Confirm).await.unwrap();
+    assert_eq!(mobile.receive.recv().await, Some(Message::Confirm));
 }
 
 #[tokio::test]
@@ -197,4 +226,22 @@ fn loopback() -> interfaces::Link {
         mac: None,
         has_gateway: false,
     }
+}
+
+#[test]
+fn discovery_never_grants_access_or_discloses_a_password() {
+    let id = "ab".repeat(32);
+    let nearby = AccessKey::new(&PhoneMethod::Nearby, &id).unwrap();
+    assert!(nearby.requires_approval());
+    assert_eq!(
+        phone_protocol::nearby_computer(&nearby.pin),
+        Some(id.as_str())
+    );
+    assert!(AccessKey::new(&PhoneMethod::Password(nearby.pin), &id).is_err());
+    let secret = PhoneMethod::Password("test password 1234".into());
+    let password = AccessKey::new(&secret, &id).unwrap();
+    assert_eq!(password.auth(), "password");
+    assert!(!password.requires_approval());
+    let code = AccessKey::new(&PhoneMethod::Code, &id).unwrap();
+    assert!(matches!(code.waiting_event("PC"), PhoneEvent::Listening(_)));
 }

@@ -44,22 +44,17 @@ impl NfcPanel {
     }
 
     #[cfg(windows)]
-    pub(crate) fn take_tap(&mut self) -> Option<String> {
-        use std::fmt::Write as _;
-        let requested = self.pending_tap?;
+    pub(crate) fn take_tap(&mut self) -> bool {
+        let Some(requested) = self.pending_tap else {
+            return false;
+        };
         self.receive();
-        if self.state.status == Status::Unavailable && requested.elapsed().as_secs() < 10 {
-            return None;
+        let expired = requested.elapsed().as_secs() >= 10;
+        if self.state.status == Status::Unavailable && !expired {
+            return false;
         }
         self.pending_tap = None;
-        if requested.elapsed().as_secs() >= 10 || self.busy() || self.draft.is_some() {
-            return None;
-        }
-        let mut token = String::from("nfc:");
-        for byte in self.state.phone_token()? {
-            write!(token, "{byte:02x}").ok()?;
-        }
-        Some(token)
+        !expired && !self.busy() && self.draft.is_none() && self.state.phone_token().is_some()
     }
     pub(crate) fn open_preview(&mut self, edit: bool) -> bool {
         self.receive();

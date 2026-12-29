@@ -162,8 +162,8 @@ impl Peer {
             WireRequest::Phone {
                 address,
                 grants,
-                password,
-            } => self.phone(frames, address, grants, password).await,
+                pairing,
+            } => self.phone(frames, address, grants, pairing).await,
             other => self.command(frames, other).await,
         }
     }
@@ -194,12 +194,12 @@ impl Peer {
         mut frames: FramedRead<ServerSocket, FrameCodec>,
         address: std::net::Ipv4Addr,
         grants: super::PhoneGrants,
-        password: Option<String>,
+        pairing: super::PhoneMethod,
     ) -> io::Result<()> {
         let (approve, consent) = oneshot::channel();
         let mut approve = Some(approve);
         let mut updates = self
-            .phone_updates(address, grants, password, consent)
+            .phone_updates(address, grants, pairing, consent)
             .await?;
         loop {
             let event = tokio::select! {
@@ -210,7 +210,8 @@ impl Peer {
             let needs_consent = matches!(event, super::PhoneEvent::Approval(..));
             self.send_phone_event(&mut frames, event).await?;
             if needs_consent {
-                Self::confirm(&mut frames, &mut updates, approve.take()).await?;
+                self.confirm(&mut frames, &mut updates, approve.take())
+                    .await?;
             }
         }
     }
@@ -227,6 +228,7 @@ impl Peer {
     }
     #[cfg(windows)]
     async fn confirm(
+        &self,
         frames: &mut FramedRead<ServerSocket, FrameCodec>,
         updates: &mut mpsc::Receiver<super::PhoneEvent>,
         approve: Option<oneshot::Sender<()>>,
@@ -236,7 +238,7 @@ impl Peer {
                 if reply? != "approve"{return Err(invalid("wrong consent"))}
                 approve.ok_or_else(||invalid("expired consent"))?.send(()).map_err(|()|invalid("expired consent"))
             }
-            _=updates.recv()=>Err(invalid("disconnected")),
+            item=updates.recv()=>self.send_phone_event(frames, item.ok_or_else(||invalid("disconnected"))?).await,
         }
     }
     #[cfg(windows)]
@@ -244,7 +246,7 @@ impl Peer {
         &self,
         address: std::net::Ipv4Addr,
         grants: super::PhoneGrants,
-        password: Option<String>,
+        pairing: super::PhoneMethod,
         consent: oneshot::Receiver<()>,
     ) -> io::Result<mpsc::Receiver<super::PhoneEvent>> {
         let (events, updates) = mpsc::channel(4);
@@ -252,7 +254,7 @@ impl Peer {
         let op = AdminOperation::Phone(super::PhoneRequest {
             address,
             grants,
-            password,
+            pairing,
             approval: Some(consent),
             events,
         });

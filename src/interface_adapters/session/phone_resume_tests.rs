@@ -21,7 +21,7 @@ async fn hub(dir: &tempfile::TempDir, state: &watch::Sender<Arc<AdminState>>) ->
         id: "1234".repeat(16),
         name: "Test PC".to_owned(),
     };
-    Hub::new(dir.path().into(), state.clone(), Arc::new(device)).await
+    Hub::new(dir.path().into(), state.clone(), Arc::new(device), None).await
 }
 
 async fn streams() -> (TcpStream, TcpStream) {
@@ -32,7 +32,7 @@ async fn streams() -> (TcpStream, TcpStream) {
     (socket.accept().await.unwrap().0, mobile)
 }
 
-async fn register(service: &Hub, name: &str) -> (Ticket, Endpoint) {
+async fn peers(name: &str) -> (Endpoint, Endpoint) {
     let (pc, phone) = streams().await;
     let grants = PhoneGrants::default();
     let code = phone_protocol::invitation().unwrap();
@@ -40,17 +40,54 @@ async fn register(service: &Hub, name: &str) -> (Ticket, Endpoint) {
         Endpoint::connect(pc, &code, Some(protocol_grants(grants))),
         Endpoint::connect_named(phone, &code, None, Some(name))
     );
-    let mut client = client.unwrap();
-    let mut server = host.unwrap();
+    (host.unwrap(), client.unwrap())
+}
+
+async fn register(service: &Hub, name: &str) -> (Ticket, Endpoint) {
+    let (mut server, mut client) = peers(name).await;
     let model = server.registration.take().unwrap();
     assert_eq!(model, name);
-    service.enroll(server, model, grants).await.unwrap();
-    let Some(Message::Paired(ticket)) = client.receive.recv().await else {
-        panic!("missing device key")
-    };
+    assert!(client.grants.controls.input);
+    assert!(client.grants.controls.media);
+    assert!(client.grants.controls.slides);
+    let enroll = service.enroll(server, model, PhoneGrants::default());
+    let (result, ticket) = tokio::join!(enroll, store(&mut client));
+    result.unwrap();
     (ticket, client)
 }
 
+async fn store(client: &mut Endpoint) -> Ticket {
+    let Some(Message::Paired(ticket)) = client.receive.recv().await else {
+        panic!("missing key")
+    };
+    client.send.send(Message::Stored).await.unwrap();
+    assert_eq!(client.receive.recv().await, Some(Message::Registered));
+    ticket
+}
+
+#[tokio::test]
+async fn incomplete_storage_never_grants_access() {
+    let directory = tempfile::tempdir().unwrap();
+    let public = state();
+    let service = hub(&directory, &public).await;
+    let (server, mut client) = peers("Tablet").await;
+    let enroll = service.enroll(server, "Tablet".into(), PhoneGrants::default());
+    let (result, ()) = tokio::join!(enroll, refuse_storage(&mut client));
+    assert!(result.is_err());
+    assert!(public.borrow().phones.is_empty());
+}
+
+async fn refuse_storage(client: &mut Endpoint) {
+    assert!(matches!(
+        client.receive.recv().await,
+        Some(Message::Paired(_))
+    ));
+    client
+        .send
+        .send(Message::Input(Command::Ping))
+        .await
+        .unwrap();
+}
 async fn resume(service: &Hub, ticket: &Ticket) -> io::Result<Endpoint> {
     let (pc, mut phone) = streams().await;
     phone.write_all(ticket.id.as_bytes()).await?;
@@ -99,11 +136,11 @@ async fn phone_grants_and_disconnect_are_per_device() {
     let (ticket, mut first) = register(&service, "Phone").await;
     let (_, mut second) = register(&service, "Tablet").await;
     assert!(public.borrow().phones.iter().filter(|d| d.online).count() == 2);
-    let limited = restricted();
-    let change = PhoneChange::Edit(ticket.id.clone(), limited);
+    let change = PhoneChange::Edit(ticket.id.clone(), restricted());
     service.change(change).await.unwrap();
     assert!(first.receive.recv().await.is_none());
     let mut renewed = resume(&service, &ticket).await.unwrap();
+    check_restricted(renewed.grants);
     denied(&mut renewed, Command::ReadVolume).await;
     let stop = PhoneChange::Disconnect(ticket.id.clone());
     service.change(stop).await.unwrap();
@@ -112,21 +149,28 @@ async fn phone_grants_and_disconnect_are_per_device() {
     assert!(resume(&service, &ticket).await.is_ok());
 }
 
+fn check_restricted(grants: phone_protocol::Grants) {
+    assert!(grants.screen);
+    assert!(!grants.controls.media);
+    assert!(!grants.controls.input);
+    assert!(!grants.controls.slides);
+}
 #[test]
 fn phone_input_is_independent_of_screen_and_media_access() {
-    let grants = restricted();
-    for command in [
-        Command::Click,
-        Command::Tap(1, 2),
-        Command::Enter,
-        Command::NextSlide,
-        Command::NextTrack,
-        Command::Sleep,
+    use super::super::Action;
+    let policy = super::super::permissions(restricted());
+    for action in [
+        Action::Primary,
+        Action::Tap(1, 2),
+        Action::Enter,
+        Action::NextSlide,
+        Action::NextTrack,
+        Action::Sleep,
     ] {
-        assert!(!super::super::allowed(&command, grants));
+        assert!(!policy.allows(&action));
     }
-    assert!(super::super::allowed(&Command::Stream(true), grants));
-    assert!(super::super::allowed(&Command::Ping, grants));
+    assert!(policy.allows(&Action::Frame));
+    assert!(policy.allows(&Action::Check));
 }
 
 fn restricted() -> PhoneGrants {

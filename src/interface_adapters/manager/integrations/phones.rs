@@ -1,3 +1,4 @@
+use super::panel::{SessionAction, session_action};
 use super::{Integrations, Locale, RequestScope, Ui, Work, dialog};
 use crate::presentation::device_card;
 use interprocess_communication::integrations::{PhoneChange, PhoneDevice, PhoneGrants};
@@ -7,21 +8,29 @@ pub(super) enum Edit {
     Revoke(PhoneDevice),
 }
 
+fn labels(devices: &[PhoneDevice]) -> Vec<PhoneDevice> {
+    let mut rows = devices.to_vec();
+    for row in &mut rows {
+        if devices.iter().any(|d| d.name == row.name && d.id != row.id) {
+            let short = row.id.get(..8).unwrap_or(&row.id);
+            let collision = devices
+                .iter()
+                .any(|d| d.id != row.id && d.id.starts_with(short));
+            let suffix = if collision { &row.id } else { short };
+            row.name = format!("{} · {suffix}", row.name);
+        }
+    }
+    rows
+}
+
 impl Integrations {
     pub(crate) fn phones(&mut self, ui: &mut Ui, l: Locale) {
-        let Some(state) = &self.state else {
-            return;
-        };
-        let devices = state.phones.clone();
-        if devices.is_empty() {
-            self.phone_edit = None;
-            return;
-        }
+        let devices = self.state.as_ref().map(|state| labels(&state.phones));
         ui.add_space(12.);
         device_card(ui, |ui| {
-            ui.strong(l.text("Paired devices", "Подключённые устройства"));
-            for device in &devices {
-                ui.separator();
+            ui.strong(l.text("Sessions", "Сеансы"));
+            self.phone_list_status(ui, l, devices.as_deref());
+            for device in devices.iter().flatten() {
                 self.phone_row(ui, l, device);
             }
             self.feedback(ui, l, RequestScope::Phone);
@@ -29,35 +38,47 @@ impl Integrations {
         self.phone_dialog(ui, l);
     }
 
-    fn phone_row(&mut self, ui: &mut Ui, l: Locale, device: &PhoneDevice) {
-        ui.push_id(&device.id, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(&device.name);
-                ui.weak(device.id.get(..6).unwrap_or_default());
-                ui.weak(if device.online {
-                    l.text("Connected", "На связи")
-                } else {
-                    l.text("Offline", "Не в сети")
-                });
-                self.actions(ui, l, device);
-            })
+    fn phone_list_status(&mut self, ui: &mut Ui, l: Locale, devices: Option<&[PhoneDevice]>) {
+        if devices.is_some_and(|items| !items.is_empty()) {
+            return;
+        }
+        self.phone_edit = None;
+        ui.weak(match devices {
+            Some(_) => l.text(
+                "Paired phones and their permissions will appear here.",
+                "Здесь появятся подключённые телефоны и их права.",
+            ),
+            None if self.disconnected => {
+                l.text("Session service unavailable", "Служба сеансов недоступна")
+            }
+            None => l.text("Loading sessions…", "Загружаем сеансы…"),
         });
+    }
+
+    fn phone_row(&mut self, ui: &mut Ui, l: Locale, device: &PhoneDevice) {
+        super::panel::session_row(
+            ui,
+            ("phone", &device.id),
+            &device.name,
+            |ui| super::panel::connection_status(ui, l, device.online),
+            |ui| self.actions(ui, l, device),
+        );
     }
     fn actions(&mut self, ui: &mut Ui, l: Locale, device: &PhoneDevice) {
         if self.pending.is_some() {
             ui.disable();
         }
-        if ui.button(l.text("Permissions", "Права")).clicked() {
-            self.phone_edit = Some(Edit::Permissions(device.clone()));
-        }
-        if device.online && ui.button(l.text("Disconnect", "Отключить")).clicked() {
-            self.submit(
+        let disconnect = device.online.then(|| l.text("Disconnect", "Отключить"));
+        match session_action(ui, l, disconnect) {
+            Some(SessionAction::Permissions) => {
+                self.phone_edit = Some(Edit::Permissions(device.clone()));
+            }
+            Some(SessionAction::Extra) => self.submit(
                 RequestScope::Phone,
                 Work::Phone(PhoneChange::Disconnect(device.id.clone())),
-            );
-        }
-        if ui.button(l.text("Revoke", "Отозвать")).clicked() {
-            self.phone_edit = Some(Edit::Revoke(device.clone()));
+            ),
+            Some(SessionAction::Revoke) => self.phone_edit = Some(Edit::Revoke(device.clone())),
+            None => {}
         }
     }
 
@@ -127,7 +148,7 @@ impl Edit {
     }
 }
 
-fn permissions(ui: &mut Ui, l: Locale, g: &mut PhoneGrants) {
+pub(crate) fn permissions(ui: &mut Ui, l: Locale, g: &mut PhoneGrants) {
     ui.checkbox(
         &mut g.controls.input,
         l.text("Mouse and keyboard", "Мышь и клавиатура"),
@@ -145,4 +166,18 @@ fn permissions(ui: &mut Ui, l: Locale, g: &mut PhoneGrants) {
         &mut g.power,
         l.text("Sleep and shutdown", "Сон и выключение"),
     );
+}
+
+#[test]
+fn matching_models_get_distinct_labels_without_modifying_stored_names() {
+    let phones = ["12345678aa", "12345678bb"].map(|id| PhoneDevice {
+        name: "Android".into(),
+        id: id.into(),
+        online: false,
+        grants: PhoneGrants::default(),
+    });
+    let display = labels(&phones);
+    assert_ne!(display[0].name, display[1].name);
+    assert_eq!(phones[0].name, "Android");
+    assert_eq!(labels(&phones[..1]), phones[..1]);
 }
