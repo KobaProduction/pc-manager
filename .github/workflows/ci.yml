@@ -177,6 +177,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'Rust installation failed' }
           & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" --sdk_root="$env:ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.1' 'ndk;27.2.12479018'
           if ($LASTEXITCODE) { throw 'Android SDK installation failed' }
+      - name: Test Android NFC pairing and Type 5 reads
+        run: |
+          javac --release 17 -d "$env:RUNNER_TEMP/nfc-tests" packaging/android/java/PairingTag.java packaging/android/java/Type5Ndef.java tests/AndroidNfcTest.java
+          if ($LASTEXITCODE) { throw 'NFC test compilation failed' }
+          java -cp "$env:RUNNER_TEMP/nfc-tests" com.kobaproduction.remote.AndroidNfcTest
+          if ($LASTEXITCODE) { throw 'NFC tests failed' }
       - name: Validate Android clients and both signing channels with disposable keys
         run: |
           cargo +1.95.0-x86_64-pc-windows-msvc test --locked -p pc-manager-android -p phone-protocol --lib

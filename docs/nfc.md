@@ -51,6 +51,14 @@ An existing launch record is moved without generating a new identity. An already
 configured tag needs no write. The editor's separate add action retains all
 records, including Xiaomi. Removal remains effective across restarts.
 
+Android checks the delivered NDEF messages and the discovery cache first. If no
+pairing record is available, a worker reads the current NDEF from the tag.
+On NFC-V devices without a usable Android NDEF mapping, it reads the Type 5
+capability container and NDEF TLV via addressed read-only block commands.
+The app distinguishes a lost field, unreadable memory, an invalid pairing
+record and a successfully read message with no PC Manager record. Keep the
+launch record first for Android dispatch and the Windows field handler.
+
 ## Ownership and command contract
 
 Native calls run on a serialized session worker. Native notifications invalidate

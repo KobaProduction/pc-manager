@@ -6,10 +6,13 @@ import android.content.res.Configuration;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.nfc.NfcAdapter;
+import android.nfc.Tag;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends NativeActivity {
     static { System.loadLibrary("pc_manager_android"); }
@@ -35,6 +38,8 @@ public final class MainActivity extends NativeActivity {
     private boolean ru;
     String tag;
     private NfcAdapter nfc;
+    private final ExecutorService tagReader = Executors.newSingleThreadExecutor();
+    private boolean readerEnabled, readingTag;
 
     int language() {
         int fallback=preferences.contains("ru") ? (preferences.getBoolean("ru",false)?1:2) : 0;
@@ -232,7 +237,7 @@ public final class MainActivity extends NativeActivity {
             if (form != null) {
                 form.busy(false);
                 form.message(error);
-            } else page.message(saved && status == 4 ? R.string.access_removed : error);
+            } else if (error != 0) page.message(saved && status == 4 ? R.string.access_removed : error);
         }
         refresh();
     }
@@ -255,6 +260,7 @@ public final class MainActivity extends NativeActivity {
         dismissForm();
         if(page!=null) page.dispose();
         discovery.stop();
+        tagReader.shutdownNow();
         updates.close();
         home.dismiss();
         page=null;
@@ -264,49 +270,70 @@ public final class MainActivity extends NativeActivity {
         boolean active =foreground && !settings && !connected && !connecting;
         if(active && (tag!=null || preferences.getBoolean("discover",true))) discovery.start();
         else discovery.stop();
-        if(nfc==null) return;
+        if (nfc == null) return;
+        boolean enable = active && preferences.getBoolean("nfc", true);
+        if (enable == readerEnabled) return;
         try {
-            if(active && preferences.getBoolean("nfc",true)) {
-                nfc.enableReaderMode(this, found -> {android.nfc.tech.Ndef tech=android.nfc.tech.Ndef.get(found);android.nfc.NdefMessage message=tech==null?null:tech.getCachedNdefMessage();runOnUiThread(()->tapped(message));},
-                    NfcAdapter.FLAG_READER_NFC_V | NfcAdapter.FLAG_READER_NFC_A |
-                    NfcAdapter.FLAG_READER_NFC_B, null);
+            if (enable) {
+                int flags = NfcAdapter.FLAG_READER_NFC_V | NfcAdapter.FLAG_READER_NFC_A
+                    | NfcAdapter.FLAG_READER_NFC_B | NfcAdapter.FLAG_READER_NFC_F;
+                nfc.enableReaderMode(this, found -> runOnUiThread(() -> {
+                    if (readerEnabled && foreground) readTag(found, null);
+                }), flags, null);
             } else nfc.disableReaderMode(this);
-        } catch(IllegalStateException | SecurityException ignored) {}
+            readerEnabled = enable;
+        } catch (IllegalStateException | SecurityException unavailable) {
+            readerEnabled = false;
+        }
     }
+
     boolean supportsNfc(){return nfc!=null;}
     @Override protected void onNewIntent(Intent intent){
         super.onNewIntent(intent);
         handleTag(intent);
     }
+
     @SuppressWarnings("deprecation")
-    private void handleTag(Intent intent){
-        if(!NfcAdapter.ACTION_NDEF_DISCOVERED.equals(intent.getAction()) || connected || connecting || form!=null)return;
-        try{
-            Parcelable[] data=intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES);
-            if(data!=null && data.length>0 && data[0] instanceof android.nfc.NdefMessage){
-                tag=readTag((android.nfc.NdefMessage)data[0]);
-                if(tag!=null){offerTag=true;settings=false;rebuild();refresh();devicesChanged();}
-            }
-        }catch(RuntimeException invalid){tag=null;}
+    private void handleTag(Intent intent) {
+        if (!NfcAdapter.ACTION_NDEF_DISCOVERED.equals(intent.getAction())
+            || connected || connecting || form != null || page == null) return;
+        try {
+            Parcelable source = intent.getParcelableExtra(NfcAdapter.EXTRA_TAG);
+            Parcelable[] data = intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES);
+            if (settings) settings(false);
+            readTag(source instanceof Tag ? (Tag)source : null, data);
+        } catch (RuntimeException malformed) {
+            page.message(R.string.nfc_unreadable);
+        }
     }
-    static String readTag(android.nfc.NdefMessage msg){
-        if(msg==null || msg.getRecords().length==0)return null;
-        android.nfc.NdefRecord record=msg.getRecords()[0];
-        if(!"application/vnd.kobaproduction.pcmanager".equals(record.toMimeType()))return null;
-        byte[] raw=record.getPayload();
-        if(raw.length!=32)return null;
-        StringBuilder text=new StringBuilder("nfc:");
-        for(byte b:raw)text.append(String.format(Locale.ROOT,"%02x",b&255));
-        return text.toString();
+
+    private void readTag(Tag source, Parcelable[] data) {
+        if (page == null || settings || connecting || connected || form != null || readingTag) return;
+        offerTag = false;
+        tag = null;
+        readingTag = true;
+        page.message(0);
+        tagReader.execute(() -> {
+            PairingTag result = NfcReader.read(source, data);
+            runOnUiThread(() -> tapped(result));
+        });
     }
-    private void tapped(android.nfc.NdefMessage msg) {
-        if(!foreground || page==null || settings || connecting || connected || form!=null) return;
-        tag=readTag(msg);
+
+    private void tapped(PairingTag result) {
+        readingTag = false;
+        if (page == null || settings || connecting || connected || form != null) return;
+        tag = result.token;
+        offerTag = tag != null;
+        switch (result.status) {
+            case MISSING: page.message(R.string.bad_tag); break;
+            case INVALID: page.message(R.string.nfc_invalid); break;
+            case LOST: page.message(R.string.nfc_lost); break;
+            case UNREADABLE: page.message(R.string.nfc_unreadable); break;
+            case READY: page.message(0); break;
+        }
         refresh();
-        offerTag=tag!=null;
         page.beginSearch();
         devicesChanged();
-        if(tag==null) page.message(R.string.bad_tag);
     }
     void scan() {
         if(checkSelfPermission(android.Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {

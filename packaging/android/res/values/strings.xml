@@ -44,7 +44,10 @@
     <string name="disconnected">Connection lost. Check the network.</string>
     <string name="rejected">The PC did not accept the code or password.</string>
     <string name="nfc_rejected">Connection not confirmed. Tap the tag again.</string>
-    <string name="bad_tag">This tag has no PC Manager record.</string>
+    <string name="bad_tag">Tag read. No PC Manager record found.</string>
+    <string name="nfc_invalid">The PC Manager record is damaged or uses an unsupported format.</string>
+    <string name="nfc_unreadable">Could not read the tag. Tap again and hold your phone near the tag.</string>
+    <string name="nfc_lost">Contact lost. Hold your phone near the tag until reading finishes.</string>
     <string name="no_camera">Camera permission required. You can enter the code manually.</string>
     <string name="camera_error">Camera unavailable</string>
     <string name="cancel_scan">Cancel scan</string>

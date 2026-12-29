@@ -44,7 +44,10 @@
     <string name="disconnected">Связь прервана. Проверьте сеть.</string>
     <string name="rejected">Компьютер не принял код или пароль.</string>
     <string name="nfc_rejected">Подключение не подтверждено. Поднесите телефон ещё раз.</string>
-    <string name="bad_tag">На метке нет записи PC Manager.</string>
+    <string name="bad_tag">Метка прочитана. Записи PC Manager нет.</string>
+    <string name="nfc_invalid">Запись PC Manager повреждена или имеет неподдерживаемый формат.</string>
+    <string name="nfc_unreadable">Не удалось прочитать метку. Поднесите телефон ещё раз и удерживайте его у метки.</string>
+    <string name="nfc_lost">Связь с меткой прервалась. Удерживайте телефон у метки до окончания чтения.</string>
     <string name="no_camera">Нет доступа к камере. Код можно ввести вручную.</string>
     <string name="camera_error">Камера недоступна</string>
     <string name="cancel_scan">Отменить сканирование</string>
