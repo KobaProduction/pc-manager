@@ -84,3 +84,43 @@ fn rgb_length((w, h): (usize, usize)) -> io::Result<usize> {
         Err(io::Error::other("invalid screen size"))
     }
 }
+
+// Annex B user_data_unregistered SEI. The 16-byte identifier and eight hex digits
+// contain no start codes. Each access unit is self-identifying after RTP reordering.
+const DISPLAY_SEI: &[u8] = b"\x00\x00\x00\x01\x06\x05\x18KobaPCManagerV01";
+
+#[must_use]
+pub fn tag_display(serial: u32, frame: Vec<u8>) -> Vec<u8> {
+    if serial == 0 || frame.is_empty() {
+        return frame;
+    }
+    let mut packet = Vec::with_capacity(DISPLAY_SEI.len() + 9 + frame.len());
+    packet.extend_from_slice(DISPLAY_SEI);
+    packet.extend_from_slice(format!("{serial:08x}").as_bytes());
+    packet.push(0x80);
+    packet.extend_from_slice(&frame);
+    packet
+}
+
+#[must_use]
+pub fn split_display(packet: &[u8]) -> Option<(u32, &[u8])> {
+    let data = packet.strip_prefix(DISPLAY_SEI)?;
+    let (hex, payload) = data.split_at_checked(8)?;
+    let serial = u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+    let frame = payload.strip_prefix(&[0x80])?;
+    (serial != 0 && !frame.is_empty()).then_some((serial, frame))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_video_is_unchanged_and_truncated_tags_are_rejected() {
+        let frame = vec![0, 0, 0, 1, 5, 7];
+        assert_eq!(tag_display(0, frame.clone()), frame);
+        assert!(split_display(&frame).is_none());
+        let packet = tag_display(0x0000_0100, frame.clone());
+        assert_eq!(split_display(&packet), Some((256, frame.as_slice())));
+        assert!(split_display(&packet[..packet.len() - frame.len()]).is_none());
+    }
+}

@@ -24,6 +24,13 @@ use windows_sys::Win32::{
     },
 };
 
+// WM_DISPLAYCHANGE is delivered to the existing session window. Coalesce bursts per subscriber.
+static LAYOUT: std::sync::LazyLock<watch::Sender<()>> =
+    std::sync::LazyLock::new(|| watch::channel(()).0);
+pub(crate) fn display_changes() -> watch::Receiver<()> {
+    LAYOUT.subscribe()
+}
+
 type Flush = Arc<(Mutex<bool>, Condvar)>;
 type MicrophoneKey = (Chord, async_channel::Sender<()>);
 const MICROPHONE_KEY: i32 = 0x5242;
@@ -219,6 +226,7 @@ impl Signals {
             WM_CLOSE => self.request_stop(),
             WM_ENDSESSION if wparam != 0 => self.request_stop(),
             WM_DISPLAYCHANGE => {
+                LAYOUT.send_replace(());
                 let _ = self.invalidate.try_send(());
                 return false;
             }

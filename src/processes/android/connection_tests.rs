@@ -53,6 +53,14 @@ async fn nearby_peer(listener: std::net::TcpListener, link: &Link, pin: &str) {
     link.stored();
     accept_storage(&mut peer).await;
     assert!(matches!(next_event(link).await,Event::Ready(g) if !g.screen && !g.power));
+    verify_updates(link, &peer).await;
+}
+async fn verify_updates(link: &Link, peer: &Endpoint) {
+    for reply in [Reply::Permissions(TEST_GRANTS), Reply::Displays(1, 2, 7)] {
+        peer.send.send(Message::Status(reply)).await.unwrap();
+    }
+    assert!(matches!(next_event(link).await,Event::Permissions(g) if g==TEST_GRANTS));
+    assert!(matches!(next_event(link).await, Event::Displays(1, 2, 7)));
 }
 
 async fn confirm_nearby(link: &Link, peer: &mut Endpoint) {
@@ -79,9 +87,13 @@ fn encrypted_link_delivers_typed_text_and_screen() {
     assert!(matches!(next(), Event::Volume(Some((38, true)))));
     assert!(link.send(Command::Stream(true)));
     assert!(matches!(next(), Event::Frame));
-    assert_eq!(link.take_frame().unwrap().size, [128, 64]);
+    check_selected_image(&link);
     assert!(link.send(Command::Stream(false)));
     task.join().unwrap();
+}
+fn check_selected_image(link: &Link) {
+    let (id, image) = link.take_frame().unwrap();
+    assert_eq!((id, image.size), (7, [128, 64]));
 }
 fn check_ticket(event: Event) {
     assert!(matches!(event, Event::Paired(ticket) if ticket.valid() && ticket.name=="Test PC"));
@@ -171,5 +183,15 @@ async fn send_frame(peer: &Endpoint) {
     let bytes = codec
         .encode(&vec![42; 128 * 64 * 3], (128, 64), true)
         .unwrap();
-    peer.transmit.send(bytes.into()).await.unwrap();
+    let tagged = phone_protocol::video::tag_display(7, bytes);
+    peer.transmit.send(tagged.into()).await.unwrap();
+}
+
+#[test]
+fn reject_frames_older_than_current_decoder() {
+    let packet = phone_protocol::video::tag_display(7, vec![1, 2, 3]);
+    assert!(frame_header(&packet, true, 8).is_none());
+    assert!(frame_header(&[1, 2, 3], true, 7).is_none());
+    assert_eq!(frame_header(&packet, true, 7), Some((7, packet.len() - 3)));
+    assert_eq!(frame_header(&[1, 2, 3], false, 0), Some((0, 0)));
 }

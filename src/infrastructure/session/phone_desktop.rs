@@ -1,6 +1,8 @@
 //! Windows interactive desktop only. No service elevation or clipboard access.
 #![allow(unsafe_code)]
-use application::session::phone::{Action, Desktop, Frame};
+use application::session::phone::{Action, Desktop, Display, Frame};
+#[path = "phone_monitors.rs"]
+mod monitors;
 use std::{io, mem::size_of, ptr};
 use windows_sys::Win32::{
     Graphics::Gdi::{
@@ -11,16 +13,13 @@ use windows_sys::Win32::{
     System::StationsAndDesktops::{
         CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
     },
-    UI::{
-        Input::KeyboardAndMouse::{
-            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-            KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-            MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
-            VK_BACK, VK_ESCAPE, VK_F5, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
-            VK_MEDIA_PREV_TRACK, VK_NEXT, VK_PRIOR, VK_RETURN,
-        },
-        WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
+    UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+        MOUSEINPUT, SendInput, VK_BACK, VK_ESCAPE, VK_F5, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK, VK_NEXT, VK_PRIOR, VK_RETURN,
     },
 };
 
@@ -66,7 +65,7 @@ impl Desktop for WindowsDesktop {
             Action::Shutdown => return power_result(crate::system_actions::shutdown()),
             _ => {}
         }
-        let events = inputs(action);
+        let events = pointer_or_keys(action)?;
         let count = u32::try_from(events.len()).map_err(io::Error::other)?;
         let size = i32::try_from(size_of::<INPUT>()).map_err(io::Error::other)?;
         // SAFETY: each tagged union is initialized for its INPUT type. Windows copies the array.
@@ -94,8 +93,12 @@ impl Desktop for WindowsDesktop {
         }
         audio::volume().ok().map(|v| (v.percent, v.muted))
     }
-    fn frame(&self) -> io::Result<Frame> {
-        let capture = Capture::open()?;
+    fn displays(&self) -> io::Result<Vec<Display>> {
+        monitors::list()
+    }
+    fn frame(&self, display: Display) -> io::Result<Frame> {
+        let _dpi = monitors::physical(display)?;
+        let capture = Capture::open(display)?;
         let width = usize::try_from(capture.width).map_err(io::Error::other)?;
         let height = usize::try_from(capture.height).map_err(io::Error::other)?;
         Ok(Frame {
@@ -142,6 +145,14 @@ fn keys(vk: u16, scan: u16, flags: u32) -> [INPUT; 2] {
     })
 }
 
+fn pointer_or_keys(action: Action) -> io::Result<Vec<INPUT>> {
+    if let Action::Tap(display, x, y) = action {
+        let (x, y) = monitors::point(display, x, y)?;
+        return Ok(tap(x, y));
+    }
+    Ok(inputs(action))
+}
+
 fn primary() -> [INPUT; 2] {
     [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flag| mouse(flag, 0, 0, 0))
 }
@@ -161,7 +172,6 @@ fn inputs(action: Action) -> Vec<INPUT> {
         Action::Secondary => [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP]
             .map(|flag| mouse(flag, 0, 0, 0))
             .to_vec(),
-        Action::Tap(x, y) => tap(x, y),
         other => keyboard_inputs(other),
     }
 }
@@ -192,7 +202,7 @@ fn extended_key(action: &Action) -> Option<u16> {
 }
 fn tap(x: u16, y: u16) -> Vec<INPUT> {
     let mut list = vec![mouse(
-        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         x.into(),
         y.into(),
         0,
@@ -228,38 +238,23 @@ impl Drop for Capture {
 }
 
 impl Capture {
-    fn screen() -> io::Result<(i32, i32, HDC)> {
-        // SAFETY: the screen DC is owned by this guard until the frame is copied.
-        let (w, h, screen) = unsafe {
-            (
-                GetSystemMetrics(SM_CXSCREEN),
-                GetSystemMetrics(SM_CYSCREEN),
-                GetDC(ptr::null_mut()),
-            )
-        };
+    fn open(display: Display) -> io::Result<Self> {
+        let (w, h) = (display.width, display.height);
+        // SAFETY: this guard releases the screen DC on the thread that acquired it.
+        let screen = unsafe { GetDC(ptr::null_mut()) };
         if screen.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok((w, h, screen))
-    }
-    fn open() -> io::Result<Self> {
-        let (w, h, screen) = Self::screen()?;
         let mut frame = Self {
             screen,
             memory: ptr::null_mut(),
             bitmap: ptr::null_mut(),
             pixels: ptr::null_mut(),
-            width: 0,
-            height: 0,
+            width: monitors::scaled(w, w.max(h)),
+            height: monitors::scaled(h, w.max(h)),
         };
-        if !(1..=65535).contains(&w) || !(1..=65535).contains(&h) {
-            return Err(io::Error::other("Invalid display"));
-        }
-        let scale = w.max(h).max(1280);
-        frame.width = (w * 1280 / scale).max(16) & !1;
-        frame.height = (h * 1280 / scale).max(16) & !1;
         frame.allocate()?;
-        frame.copy(w, h)?;
+        frame.copy(display)?;
         Ok(frame)
     }
 
@@ -307,7 +302,7 @@ impl Capture {
         Ok(())
     }
 
-    fn stretch(&self, w: i32, h: i32) -> bool {
+    fn stretch(&self, display: Display) -> bool {
         // SAFETY: dimensions are bounded and the guard owns both DCs.
         unsafe {
             StretchBlt(
@@ -317,19 +312,19 @@ impl Capture {
                 self.width,
                 self.height,
                 self.screen,
-                0,
-                0,
-                w,
-                h,
+                display.left,
+                display.top,
+                display.width,
+                display.height,
                 SRCCOPY,
             ) != 0
         }
     }
-    fn copy(&self, w: i32, h: i32) -> io::Result<()> {
-        // SAFETY: source bounds are the primary screen, destination matches the selected DIB.
+    fn copy(&self, display: Display) -> io::Result<()> {
+        // SAFETY: source bounds are the selected physical monitor, destination matches the selected DIB.
         unsafe {
             SetStretchBltMode(self.memory, HALFTONE);
-            if !self.stretch(w, h) || GdiFlush() == 0 {
+            if !self.stretch(display) || GdiFlush() == 0 {
                 return Err(io::Error::last_os_error());
             }
         }
@@ -387,7 +382,7 @@ mod tests {
             assert_eq!(pair[0].r#type, INPUT_KEYBOARD);
             assert_eq!(unsafe { pair[0].Anonymous.ki.wScan }, unit);
         }
-        let tap = inputs(Action::Tap(123, 456));
+        let tap = tap(123, 456);
         assert_eq!(tap.len(), 3);
         assert!(tap.iter().all(|e| e.r#type == INPUT_MOUSE));
         assert_eq!(unsafe { tap[0].Anonymous.mi.dx }, 123);

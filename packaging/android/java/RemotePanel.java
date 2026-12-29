@@ -68,6 +68,8 @@ final class RemotePanel {
             case 8: notice(R.string.input_denied); break;
             case 9: notice(R.string.input_slow); break;
             case 10: reset(); break;
+            case 11: keyboard.hide(); break;
+            case 12: if (dialog != null) dialog.dismiss(); break;
         }
     }
 

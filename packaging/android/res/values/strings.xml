@@ -120,4 +120,8 @@
     <string name="pair_available">Available for pairing</string>
     <string name="pair_again_hint">The PC accepts new connections. Your current key will be kept until pairing succeeds.</string>
     <string name="remote_no_controls">No tabs available. Change phone permissions on the PC.</string>
+    <string name="remote_fit_screen">Fit to screen</string>
+    <string name="remote_next_screen">Next monitor</string>
+    <string name="remote_retry_screen">Retry</string>
+    <string name="remote_screen_lost">Screen unavailable</string>
 </resources>

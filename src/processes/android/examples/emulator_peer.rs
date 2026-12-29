@@ -51,14 +51,26 @@ async fn serve(peer: &mut Endpoint, pixels: &[u8]) -> io::Result<()> {
                 process(command,peer,&mut active,&mut volume).await?;
             }
             _=timer.tick(),if active=>{
-                let force=peer.keyframe.swap(false,std::sync::atomic::Ordering::AcqRel);
-                let frame=codec.encode(pixels,(640,360),force)?;
-                if !frame.is_empty(){peer.transmit.send(frame.into()).await.map_err(io::Error::other)?;}
+                send_image(peer,&mut codec,pixels).await?;
             }
         }
     }
 }
 
+async fn send_image(peer: &Endpoint, codec: &mut ScreenEncoder, pixels: &[u8]) -> io::Result<()> {
+    let force = peer
+        .keyframe
+        .swap(false, std::sync::atomic::Ordering::AcqRel);
+    let frame = codec.encode(pixels, (640, 360), force)?;
+    let frame = phone_protocol::video::tag_display(u32::from(peer.live_display), frame);
+    if !frame.is_empty() {
+        peer.transmit
+            .send(frame.into())
+            .await
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
+}
 async fn process(
     command: Command,
     peer: &Endpoint,
@@ -69,10 +81,7 @@ async fn process(
     let reply = match command {
         Command::Stream(value) => {
             *active = value;
-            peer.keyframe
-                .store(true, std::sync::atomic::Ordering::Release);
-            println!("screen {value}");
-            return Ok(());
+            return toggle_video(peer, value).await;
         }
         other => match response(&other, volume) {
             Some(reply) => reply,
@@ -81,6 +90,19 @@ async fn process(
     };
     peer.send
         .send(Message::Status(reply))
+        .await
+        .map_err(io::Error::other)
+}
+
+async fn toggle_video(peer: &Endpoint, value: bool) -> io::Result<()> {
+    println!("screen {value}");
+    if !value || !peer.live_display {
+        return Ok(());
+    }
+    peer.keyframe
+        .store(true, std::sync::atomic::Ordering::Release);
+    peer.send
+        .send(Message::Status(Reply::Displays(0, 1, 1)))
         .await
         .map_err(io::Error::other)
 }
@@ -100,7 +122,7 @@ fn response(command: &Command, volume: &mut (u8, bool)) -> Option<Reply> {
 fn record(command: &Command) {
     match command {
         Command::Text(text) => println!("text {} characters", text.chars().count()),
-        Command::Tap(x, y) => println!("tap {x} {y}"),
+        Command::Tap(x, y) | Command::ViewTap(_, x, y) => println!("tap {x} {y}"),
         Command::Move(..) => println!("pointer"),
         Command::Scroll(..) => println!("scroll"),
         Command::Ping | Command::Stream(_) | Command::Disconnect => {}

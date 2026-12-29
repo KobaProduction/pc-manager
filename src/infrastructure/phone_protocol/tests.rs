@@ -73,6 +73,7 @@ async fn next(peer: &mut Endpoint) -> Message {
 async fn rtc_h264_video_and_binary_controls() {
     let (mut host, mobile) = timeout(Duration::from_secs(8), pair(true)).await.unwrap();
     assert!(mobile.grants.screen);
+    assert!(host.live_display && mobile.live_display);
     send_picture(&host).await;
     for x in 0..96 {
         mobile
@@ -92,16 +93,19 @@ async fn send_picture(host: &Endpoint) {
         .encode(&vec![215; 128 * 64 * 3], (128, 64), true)
         .unwrap();
     assert!(!frame.is_empty());
-    host.transmit.send(frame.into()).await.unwrap();
+    let packet = crate::video::tag_display(4711, frame);
+    host.transmit.send(packet.into()).await.unwrap();
 }
 async fn verify_picture(mut mobile: Endpoint) {
     let received = timeout(Duration::from_secs(4), mobile.frames.recv())
         .await
         .unwrap()
         .unwrap();
+    let (id, video) = crate::video::split_display(&received).unwrap();
+    assert_eq!(id, 4711);
     let frame = ScreenDecoder::new()
         .unwrap()
-        .decode(&received)
+        .decode(video)
         .unwrap()
         .unwrap();
     assert_eq!(frame.size, [128, 64]);

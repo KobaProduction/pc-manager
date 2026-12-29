@@ -22,14 +22,14 @@ use tokio::{
 };
 type Frame = Arc<[u8]>;
 
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
     pub input: bool,
     pub media: bool,
     pub slides: bool,
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Grants {
     pub controls: Controls,
     pub screen: bool,
@@ -37,6 +37,8 @@ pub struct Grants {
 }
 
 pub struct Endpoint {
+    /// Both peers support live permissions and versioned monitor selection.
+    pub live_display: bool,
     pub registration: Option<String>,
     pub grants: Grants,
     pub comparison: u32,
@@ -77,11 +79,6 @@ impl Pipes {
             keyframe: Arc::new(AtomicBool::new(true)),
         }
     }
-    fn receive(&self, bytes: &[u8]) -> io::Result<()> {
-        self.incoming
-            .try_send(Message::decode(bytes)?)
-            .map_err(invalid)
-    }
 }
 impl Endpoint {
     /// The computer offers the grants for this session. The phone passes None.
@@ -114,6 +111,7 @@ impl Endpoint {
         let mut pipes = Pipes::new(ready, commands, incoming, video, decoded);
         let keyframe = pipes.keyframe.clone();
         Self {
+            live_display: peer.live_display,
             grants: peer.grants,
             registration: peer.registration.take(),
             comparison: peer.comparison,
@@ -127,6 +125,7 @@ impl Endpoint {
     }
 }
 pub(super) struct Peer {
+    pub(super) live_display: bool,
     pub(super) registration: Option<String>,
     pub(super) rtc: Rtc,
     socket: UdpSocket,
@@ -145,6 +144,7 @@ impl Peer {
             rtc,
             socket,
             remote,
+            live_display: false,
             registration: None,
             lease: None,
             video: None,
@@ -221,7 +221,7 @@ impl Peer {
         match event {
             Event::ChannelOpen(id, label) => self.open(id, &label, pipes)?,
             Event::ChannelData(data) if data.binary && Some(data.id) == self.control => {
-                pipes.receive(&data.data)?;
+                self.receive_control(&data.data, pipes)?;
             }
             Event::MediaData(data) => return self.incoming_video(data, pipes),
             Event::KeyframeRequest(_) => pipes.keyframe.store(true, Ordering::Release),
@@ -241,11 +241,21 @@ impl Peer {
         Ok(())
     }
 
+    fn receive_control(&mut self, bytes: &[u8], pipes: &Pipes) -> io::Result<()> {
+        let message = Message::decode(bytes)?;
+        if let Message::Status(super::Reply::Permissions(grants)) = &message {
+            if self.video.is_some() {
+                return Err(invalid("unexpected permissions"));
+            }
+            self.grants = *grants;
+        }
+        pipes.incoming.try_send(message).map_err(invalid)
+    }
     fn incoming_video(&mut self, data: str0m::media::MediaData, pipes: &Pipes) -> io::Result<()> {
-        if !self.grants.screen || self.video.is_some() {
+        if self.video.is_some() {
             return Err(invalid("unexpected track"));
         }
-        if data.data.len() > 2_000_000 {
+        if !self.grants.screen || data.data.len() > 2_000_000 {
             return Ok(());
         }
         if (pipes.decoded.try_send(data.data).is_err() || !data.contiguous)
@@ -295,7 +305,7 @@ mod tests {
     use tokio::{net::TcpListener, time::timeout};
 
     #[tokio::test]
-    async fn phone_starts_data_only_ice_without_an_incoming_packet() {
+    async fn phone_starts_ice_without_an_incoming_packet() {
         let (pc, phone) = streams().await;
         let code = crate::invitation().unwrap();
         let pin = code.clone();

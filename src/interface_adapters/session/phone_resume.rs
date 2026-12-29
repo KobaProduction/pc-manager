@@ -76,15 +76,16 @@ impl Hub {
     }
 
     async fn activate(&self, endpoint: Endpoint, entry: Entry) -> io::Result<()> {
-        let grants = entry.device.grants;
-        let cancel = self.registry.attach(entry).await?;
+        let grants = self.registry.attach(entry).await?;
         let registry = self.registry.clone();
         tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _=cancel=>{},
-                _=serve(endpoint,grants,WindowsDesktop)=>{}
-            }
+            let _ = serve(
+                endpoint,
+                grants,
+                WindowsDesktop,
+                crate::windows_events::display_changes(),
+            )
+            .await;
             registry.release().await;
         });
         Ok(())

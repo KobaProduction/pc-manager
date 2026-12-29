@@ -23,6 +23,8 @@ pub(super) enum WindowAction {
     Denied = 8,
     Busy = 9,
     Reset = 10,
+    HideKeyboard = 11,
+    ClosePower = 12,
 }
 
 #[unsafe(no_mangle)]

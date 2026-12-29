@@ -46,7 +46,7 @@ impl Permissions {
     pub fn allows(self, action: &Action) -> bool {
         match action {
             Action::Check => true,
-            Action::Frame => self.screen,
+            Action::Frame(_) => self.screen,
             Action::Tap(..) => self.screen && self.controls.input,
             PreviousTrack | PlayPause | NextTrack | Action::Audio(_) => self.controls.media,
             PreviousSlide | NextSlide | StartSlides | EndSlides => self.controls.slides,
@@ -83,9 +83,18 @@ pub enum Action {
     Type(String),
     Enter,
     Backspace,
-    Frame,
-    Tap(u16, u16),
+    Frame(Display),
+    Tap(Display, u16, u16),
     Check,
+}
+
+/// Physical monitor bounds in the virtual desktop coordinate space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Display {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// Packed RGB8 pixels in row-major order, without row padding.
@@ -110,8 +119,11 @@ pub trait Desktop {
     fn input(&self, action: Action) -> io::Result<()>;
     fn audio(&self, action: Audio) -> Option<(Percent, bool)>;
     /// # Errors
+    /// Reports display enumeration failure. The primary display is first.
+    fn displays(&self) -> io::Result<Vec<Display>>;
+    /// # Errors
     /// Reports screen read failure.
-    fn frame(&self) -> io::Result<Frame>;
+    fn frame(&self, display: Display) -> io::Result<Frame>;
 }
 
 /// # Errors
@@ -126,8 +138,8 @@ pub fn execute(
     }
     desktop.ensure_interactive()?;
     match action {
-        Action::Frame => {
-            let frame = desktop.frame()?;
+        Action::Frame(display) => {
+            let frame = desktop.frame(display)?;
             desktop.ensure_interactive()?;
             Ok(Output::Frame(frame))
         }
@@ -142,6 +154,12 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    const DISPLAY: Display = Display {
+        left: 0,
+        top: 0,
+        width: 128,
+        height: 64,
+    };
     struct Fake(Cell<bool>);
     impl Desktop for Fake {
         fn ensure_interactive(&self) -> io::Result<()> {
@@ -157,7 +175,10 @@ mod tests {
         fn audio(&self, _: Audio) -> Option<(Percent, bool)> {
             panic!("unexpected audio command")
         }
-        fn frame(&self) -> io::Result<Frame> {
+        fn displays(&self) -> io::Result<Vec<Display>> {
+            Ok(vec![DISPLAY])
+        }
+        fn frame(&self, _: Display) -> io::Result<Frame> {
             self.0.set(false);
             Ok(Frame {
                 rgb: vec![0; 3],
@@ -169,20 +190,20 @@ mod tests {
     fn permission_and_lock_transitions_fail_closed() {
         let desktop = Fake(Cell::new(true));
         assert!(matches!(
-            execute(&desktop, Permissions::default(), Action::Frame),
+            execute(&desktop, Permissions::default(), Action::Frame(DISPLAY)),
             Ok(Output::Denied)
         ));
         assert!(matches!(
-            execute(&desktop, Permissions::default(), Action::Tap(1, 2)),
+            execute(&desktop, Permissions::default(), Action::Tap(DISPLAY, 1, 2)),
             Ok(Output::Denied)
         ));
         let mut permissions = Permissions {
             screen: true,
             ..Permissions::default()
         };
-        assert!(!permissions.allows(&Action::Tap(1, 2)));
+        assert!(!permissions.allows(&Action::Tap(DISPLAY, 1, 2)));
         permissions.controls.input = true;
-        assert!(execute(&desktop, permissions, Action::Frame).is_err());
+        assert!(execute(&desktop, permissions, Action::Frame(DISPLAY)).is_err());
         assert!(execute(&desktop, permissions, Action::Primary).is_err());
     }
 }

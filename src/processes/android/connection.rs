@@ -15,12 +15,14 @@ use tokio::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(15);
-type Latest = Arc<Mutex<Option<ColorImage>>>;
+type Latest = Arc<Mutex<Option<(u32, ColorImage)>>>;
 
 #[derive(Clone)]
 pub(super) enum Event {
     Paired(phone_protocol::Ticket),
     Ready(phone_protocol::Grants),
+    Permissions(phone_protocol::Grants),
+    Displays(u8, u8, u32),
     Frame,
     Sent,
     Volume(Option<(u8, bool)>),
@@ -91,12 +93,27 @@ impl Sink {
         }
     }
 
-    fn display(&self, image: ColorImage) {
+    fn permissions(&self, grants: phone_protocol::Grants) {
+        let event = Event::Permissions(grants);
+        if grants.screen {
+            self.emit(event);
+        } else {
+            self.reset_video(event);
+        }
+    }
+    fn reset_video(&self, event: Event) {
+        *self
+            .frame
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.emit(event);
+    }
+    fn display(&self, serial: u32, image: ColorImage) {
         let mut frame = self
             .frame
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if frame.replace(image).is_none() {
+        if frame.replace((serial, image)).is_none() {
             drop(frame);
             self.emit(Event::Frame);
         }
@@ -131,7 +148,7 @@ impl Link {
     pub fn send(&self, command: Command) -> bool {
         self.commands.push(command)
     }
-    pub fn take_frame(&self) -> Option<ColorImage> {
+    pub fn take_frame(&self) -> Option<(u32, ColorImage)> {
         self.frame
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -267,7 +284,7 @@ async fn run(
     login.ready(&mut peer, sink).await?;
     tokio::select! {
         result=control(commands,sink,&peer.send,&mut peer.receive)=>result,
-        result=video(&mut peer.frames,sink)=>result,
+        result=video(&mut peer.frames,sink,peer.live_display)=>result,
     }
 }
 
@@ -299,6 +316,10 @@ fn ack(status: Option<&Message>, sink: &Sink, pong: &mut Instant) -> io::Result<
     match status {
         Some(Message::Status(Reply::Volume(n, m))) => sink.emit(Event::Volume(Some((*n, *m)))),
         Some(Message::Status(Reply::NoAudio)) => sink.emit(Event::Volume(None)),
+        Some(Message::Status(Reply::Permissions(grants))) => sink.permissions(*grants),
+        Some(Message::Status(Reply::Displays(index, count, id))) => {
+            sink.reset_video(Event::Displays(*index, *count, *id));
+        }
         Some(Message::Status(Reply::Pong)) => *pong = Instant::now(),
         Some(Message::Status(Reply::Sent)) => sink.emit(Event::Sent),
         Some(Message::Status(Reply::Denied)) => sink.emit(Event::Denied),
@@ -307,18 +328,33 @@ fn ack(status: Option<&Message>, sink: &Sink, pong: &mut Instant) -> io::Result<
     Ok(())
 }
 
-async fn video(frames: &mut queue::Receiver<Arc<[u8]>>, sink: &Sink) -> io::Result<()> {
+async fn video(frames: &mut queue::Receiver<Arc<[u8]>>, sink: &Sink, live: bool) -> io::Result<()> {
     let mut decoder = None;
+    let mut serial = 0;
     while let Some(bytes) = frames.recv().await {
-        let (codec, image) = tokio::task::spawn_blocking(move || decode(decoder, &bytes))
-            .await
-            .map_err(io::Error::other)??;
+        let Some((id, offset)) = frame_header(&bytes, live, serial) else {
+            continue;
+        };
+        let previous = decoder.filter(|_| id == serial);
+        serial = id;
+        let (codec, image) =
+            tokio::task::spawn_blocking(move || decode(previous, &bytes[offset..]))
+                .await
+                .map_err(io::Error::other)??;
         decoder = Some(codec);
         if let Some(frame) = image {
-            sink.display(frame);
+            sink.display(id, frame);
         }
     }
     Err(io::ErrorKind::UnexpectedEof.into())
+}
+
+fn frame_header(bytes: &[u8], live: bool, current: u32) -> Option<(u32, usize)> {
+    if !live {
+        return Some((0, 0));
+    }
+    let (id, frame) = phone_protocol::video::split_display(bytes)?;
+    (id >= current).then_some((id, bytes.len() - frame.len()))
 }
 
 fn decode(

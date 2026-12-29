@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 #[derive(Clone)]
 pub(super) struct Registry {
@@ -21,7 +21,7 @@ pub(super) struct Registry {
 struct Book {
     path: PathBuf,
     entries: Option<Vec<Entry>>,
-    online: BTreeMap<String, oneshot::Sender<()>>,
+    online: BTreeMap<String, watch::Sender<PhoneGrants>>,
     enabled: watch::Sender<bool>,
     public: watch::Sender<Arc<AdminState>>,
 }
@@ -112,14 +112,20 @@ impl Registry {
         .await
     }
 
-    pub async fn attach(&self, entry: Entry) -> io::Result<oneshot::Receiver<()>> {
+    pub async fn attach(&self, entry: Entry) -> io::Result<watch::Receiver<PhoneGrants>> {
         self.edit(move |book| {
-            if !book.entries()?.contains(&entry) {
-                return Err(denied());
+            let latest = book
+                .entries()?
+                .iter()
+                .find(|saved| saved.device.id == entry.device.id && saved.key == entry.key)
+                .ok_or_else(denied)?;
+            // Subscribe with the handshake snapshot, then publish any intervening edits atomically.
+            let (publish, current) = watch::channel(entry.device.grants);
+            if latest.device.grants != entry.device.grants {
+                publish.send_replace(latest.device.grants);
             }
-            let (stop, cancel) = oneshot::channel();
-            book.online.insert(entry.device.id, stop);
-            Ok(cancel)
+            book.online.insert(entry.device.id, publish);
+            Ok(current)
         })
         .await
     }
@@ -171,8 +177,17 @@ impl Book {
             Self::update(&mut entries, index, change);
             self.commit(entries)?;
         }
-        self.online.remove(id);
+        self.update_session(id, change);
         Ok(())
+    }
+    fn update_session(&mut self, id: &str, change: &PhoneChange) {
+        if let PhoneChange::Edit(_, grants) = change {
+            if let Some(session) = self.online.get(id) {
+                session.send_if_modified(|old| std::mem::replace(old, *grants) != *grants);
+            }
+        } else {
+            self.online.remove(id);
+        }
     }
     fn update(entries: &mut Vec<Entry>, index: usize, change: &PhoneChange) {
         match change {

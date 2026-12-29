@@ -8,6 +8,8 @@ mod connection;
 #[cfg(target_os = "android")]
 mod controls;
 #[cfg(target_os = "android")]
+mod display;
+#[cfg(target_os = "android")]
 mod icons;
 #[cfg(target_os = "android")]
 mod keyboard;
@@ -17,6 +19,8 @@ mod mobile;
 mod pad;
 #[cfg(any(test, target_os = "android"))]
 mod pairing;
+#[cfg(any(test, target_os = "android"))]
+mod viewport;
 #[cfg(any(test, target_os = "android"))]
 mod volume;
 

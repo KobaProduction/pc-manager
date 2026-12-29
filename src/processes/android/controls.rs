@@ -26,6 +26,7 @@ pub(super) enum Action {
     Window(WindowAction),
     Disconnect,
     Mode(Mode),
+    Monitor(u8),
 }
 
 pub(super) fn header(ui: &mut Ui, l: Language, grants: Grants) -> Option<Action> {
@@ -93,6 +94,9 @@ fn modes(l: Language, grants: Grants) -> impl Iterator<Item = (Mode, &'static st
     .into_iter()
     .filter_map(|(allowed, mode, label)| allowed.then_some((mode, label)))
 }
+pub(super) fn available(l: Language, grants: Grants, current: Mode) -> bool {
+    modes(l, grants).any(|(mode, _)| mode == current)
+}
 pub(super) fn initial(l: Language, grants: Grants) -> Mode {
     modes(l, grants)
         .next()
@@ -120,24 +124,36 @@ fn glyph_button(ui: &mut Ui, icon: Icon, label: &str, size: Vec2, primary: bool)
     response.on_hover_text(label).clicked()
 }
 
-pub(super) fn screen_tools(ui: &mut Ui, l: Language, full: bool, grants: Grants) -> Option<Action> {
+pub(super) fn screen_tools(
+    ui: &mut Ui,
+    l: Language,
+    full: bool,
+    grants: Grants,
+    display: &mut super::display::Display,
+) -> Option<Action> {
     let mut event = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        event = display.tools(ui, l);
         if full && grants.controls.input && tool(ui, Icon::Keyboard, l.keyboard()) {
-            event = Some(WindowAction::Keyboard);
+            event = Some(Action::Window(WindowAction::Keyboard));
         }
         if tool(ui, Icon::Rotate, l.rotate()) {
-            event = Some(WindowAction::Rotate);
+            event = Some(Action::Window(WindowAction::Rotate));
         }
-        if full {
-            if tool(ui, Icon::Shrink, l.restore()) {
-                event = Some(WindowAction::Restore);
-            }
-        } else if tool(ui, Icon::Expand, l.full()) {
-            event = Some(WindowAction::Full);
+        if let Some(action) = fullscreen_tool(ui, l, full) {
+            event = Some(action);
         }
     });
-    event.map(Action::Window)
+    event
+}
+fn fullscreen_tool(ui: &mut Ui, l: Language, full: bool) -> Option<Action> {
+    let (icon, label, action) = if full {
+        (Icon::Shrink, l.restore(), WindowAction::Restore)
+    } else {
+        (Icon::Expand, l.full(), WindowAction::Full)
+    };
+    tool(ui, icon, label).then_some(Action::Window(action))
 }
 
 pub(super) fn media(

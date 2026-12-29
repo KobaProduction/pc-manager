@@ -3,12 +3,12 @@ use super::{
     bridge::{Bridge, Request},
     connection::{Event, Link, Login},
     controls::{self, Action, Mode},
+    display::Display,
     keyboard::WindowAction,
     pad::Pad,
-    tap,
 };
 use android_activity::AndroidApp;
-use egui::{self, Color32, Context, TextureHandle, Ui, vec2};
+use egui::{self, Color32, Context, Ui, vec2};
 use phone_protocol::{Command, Grants};
 
 pub(super) struct Mobile {
@@ -136,20 +136,48 @@ impl Mobile {
             Event::Confirm(number) => self
                 .bridge
                 .status(100 + i32::try_from(number).unwrap_or_default()),
+            Event::Permissions(grants) => self.permissions(grants),
+            Event::Displays(index, count, serial) if self.mode == Mode::Screen => {
+                self.display.selected(index, count, serial);
+            }
+            other => self.control_event(ctx, other),
+        }
+    }
+    fn permissions(&mut self, grants: Grants) {
+        let Some(old) = self.ready else {
+            return;
+        };
+        self.ready = Some(grants);
+        if old.controls.input && !grants.controls.input {
+            let sizes = self.pad.sizes;
+            self.pad = Pad::default();
+            self.pad.sizes = sizes;
+            self.bridge.window(WindowAction::HideKeyboard);
+        }
+        if old.power && !grants.power {
+            self.bridge.window(WindowAction::ClosePower);
+        }
+        if !controls::available(self.locale, grants, self.mode) {
+            self.switch(controls::initial(self.locale, grants));
+        }
+    }
+    fn control_event(&mut self, ctx: &Context, event: Event) {
+        match event {
             Event::Unreachable => self.end(2),
             Event::Rejected => self.end(4),
             Event::Volume(state) => self.volume.receive(state),
             Event::Frame => self.update_image(ctx),
-            Event::Sent => {}
+            Event::Sent | Event::Displays(..) => {}
             Event::Denied => self.bridge.window(WindowAction::Denied),
             Event::Failed => self.end(3),
+            _ => unreachable!(),
         }
     }
     fn update_image(&mut self, ctx: &Context) {
-        if let Some(frame) = self.link.as_ref().and_then(Link::take_frame)
+        if let Some((serial, frame)) = self.link.as_ref().and_then(Link::take_frame)
             && self.mode == Mode::Screen
         {
-            self.display.update(ctx, frame);
+            self.display.update(ctx, serial, frame);
         }
     }
     fn send(&self, key: Command) {
@@ -163,8 +191,8 @@ impl Mobile {
         }
         if matches!(key, Command::Sleep | Command::Shutdown) && !grants.power {
             self.bridge.window(WindowAction::Denied);
-        } else if !self.link.as_ref().is_some_and(|link| link.send(key)) {
-            self.bridge.window(WindowAction::Busy);
+        } else {
+            self.enqueue(key);
         }
     }
     fn switch(&mut self, next: Mode) {
@@ -173,19 +201,31 @@ impl Mobile {
         }
         if self.mode == Mode::Screen || next == Mode::Screen {
             let stream = Command::Stream(next == Mode::Screen);
-            if !self.link.as_ref().is_some_and(|link| link.send(stream)) {
-                self.end(3);
+            if self.ready.is_some_and(|g| g.screen) && !self.enqueue(stream) {
                 return;
             }
             self.display = Display::default();
+            self.full = false;
             self.bridge.window(WindowAction::Reset);
         }
         self.volume = super::volume::Volume::default();
         self.mode = next;
     }
+    fn enqueue(&self, command: Command) -> bool {
+        if self.link.as_ref().is_some_and(|link| link.send(command)) {
+            return true;
+        }
+        self.bridge.window(WindowAction::Busy);
+        false
+    }
     fn action(&mut self, action: Action) {
         match action {
             Action::Mode(next) => self.switch(next),
+            Action::Monitor(index) => {
+                if self.enqueue(Command::Monitor(index)) {
+                    self.display.pending();
+                }
+            }
             Action::Disconnect => self.end(0),
             Action::Window(window) => {
                 match window {
@@ -215,29 +255,13 @@ impl Mobile {
     }
 
     fn screen(&mut self, ui: &mut Ui) -> Option<Command> {
-        if !self.full {
-            if let Some(action) = controls::screen_tools(ui, self.locale, false, self.ready?) {
-                self.action(action);
-            }
-            return self.display.show(ui);
-        }
-        self.fullscreen(ui)
-    }
-    fn fullscreen(&mut self, ui: &mut Ui) -> Option<Command> {
-        let overlay = egui::Area::new(egui::Id::unique("screen_tools"))
-            .anchor(egui::Align2::RIGHT_TOP, vec2(-10., 10.))
-            .order(egui::Order::Foreground)
-            .movable(false)
-            .show(ui.ctx(), |ui| {
-                controls::screen_tools(ui, self.locale, true, self.ready?)
-            });
-        if let Some(action) = overlay.inner {
+        // Keep the entire image interactive, including the upper-right desktop controls.
+        if let Some(action) =
+            controls::screen_tools(ui, self.locale, self.full, self.ready?, &mut self.display)
+        {
             self.action(action);
         }
-        let tap = self.display.show(ui);
-        let rect = overlay.response.rect;
-        let over_tool = ui.input(|i| i.pointer.interact_pos().is_some_and(|p| rect.contains(p)));
-        tap.filter(|_| !over_tool)
+        self.display.show(ui, self.locale)
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
@@ -276,51 +300,5 @@ impl eframe::App for Mobile {
                 self.content(ui);
             }
         });
-    }
-}
-#[derive(Default)]
-struct Display {
-    texture: Option<TextureHandle>,
-}
-
-impl Display {
-    fn update(&mut self, ctx: &Context, image: egui::ColorImage) {
-        if let Some(texture) = &mut self.texture {
-            texture.set(image, egui::TextureOptions::LINEAR);
-        } else {
-            self.texture = Some(ctx.load_texture("desktop", image, egui::TextureOptions::LINEAR));
-        }
-    }
-
-    fn show(&mut self, ui: &mut Ui) -> Option<Command> {
-        if let Some(texture) = &self.texture {
-            let (response, image) = Self::paint(ui, texture);
-            if response.clicked()
-                && let Some(point) = response.interact_pointer_pos()
-                && let Some(click) = tap(image, point)
-            {
-                ui.ctx().request_repaint();
-                return Some(click);
-            }
-        } else {
-            ui.spinner();
-        }
-        None
-    }
-
-    fn paint(ui: &mut Ui, texture: &TextureHandle) -> (egui::Response, egui::Rect) {
-        let available = ui.available_size();
-        let scale = available / texture.size_vec2();
-        let size = texture.size_vec2() * scale.x.min(scale.y);
-        let (area, response) = ui.allocate_exact_size(available, egui::Sense::click());
-        let image = egui::Rect::from_center_size(area.center(), size);
-        ui.painter().image(
-            texture.id(),
-            image,
-            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-            Color32::WHITE,
-        );
-
-        (response, image)
     }
 }

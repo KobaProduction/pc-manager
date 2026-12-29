@@ -25,6 +25,8 @@ pub enum Command {
     Enter,
     Backspace,
     Stream(bool),
+    Monitor(u8),
+    ViewTap(u32, u16, u16),
     Tap(u16, u16),
     Ping,
     Disconnect,
@@ -39,7 +41,7 @@ impl Command {
             }
             Self::Move(x, y) => x.unsigned_abs() <= 4096 && y.unsigned_abs() <= 4096,
             Self::Scroll(n) => (1..=12).contains(&n.unsigned_abs()),
-            Self::Stream(true) | Self::Tap(..) => screen,
+            Self::Stream(true) | Self::Monitor(_) | Self::ViewTap(..) | Self::Tap(..) => screen,
             _ => true,
         }
     }
@@ -51,6 +53,8 @@ pub enum Reply {
     Pong,
     Volume(u8, bool),
     NoAudio,
+    Permissions(super::Grants),
+    Displays(u8, u8, u32),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -85,6 +89,24 @@ impl Message {
             [135] => Ok(Self::Stored),
             [136] => Ok(Self::Registered),
             [132] => Ok(Self::Status(Reply::NoAudio)),
+            _ => Self::session(bytes),
+        }
+    }
+
+    fn session(bytes: &[u8]) -> io::Result<Self> {
+        match *bytes {
+            [25, index] => Ok(Self::Input(Command::Monitor(index))),
+            [137, flags @ 0..=31] => Ok(Self::Status(Reply::Permissions(unpack(flags)))),
+            [138, 0, 0] => Ok(Self::Status(Reply::Displays(0, 0, 0))),
+            [138, index, count, a, b, c, d] if index < count => {
+                let serial = serial([a, b, c, d])?;
+                Ok(Self::Status(Reply::Displays(index, count, serial)))
+            }
+            [26, a, b, c, d, x_high, x_low, y_high, y_low] => Ok(Self::Input(Command::ViewTap(
+                serial([a, b, c, d])?,
+                u16::from_be_bytes([x_high, x_low]),
+                u16::from_be_bytes([y_high, y_low]),
+            ))),
             _ => Self::input(bytes),
         }
     }
@@ -120,6 +142,14 @@ fn encode_input(command: &Command) -> Vec<u8> {
         Command::Tap(x, y) => pair(3, x.to_be_bytes(), y.to_be_bytes()),
         Command::Text(s) => [&[4][..], s.as_bytes()].concat(),
         Command::Stream(on) => vec![5, u8::from(*on)],
+        Command::Monitor(index) => vec![25, *index],
+        Command::ViewTap(id, x, y) => [
+            &[26][..],
+            &id.to_be_bytes(),
+            &x.to_be_bytes(),
+            &y.to_be_bytes(),
+        ]
+        .concat(),
         _ => control(command),
     }
 }
@@ -144,6 +174,37 @@ fn status(reply: &Reply) -> Vec<u8> {
         Reply::Pong => vec![130],
         Reply::Volume(n, on) => vec![131, *n, u8::from(*on)],
         Reply::NoAudio => vec![132],
+        Reply::Permissions(grants) => vec![137, pack(*grants)],
+        Reply::Displays(_, 0, _) => vec![138, 0, 0],
+        Reply::Displays(index, count, id) => {
+            [&[138, *index, *count][..], &id.to_be_bytes()].concat()
+        }
+    }
+}
+fn serial(bytes: [u8; 4]) -> io::Result<u32> {
+    let id = u32::from_be_bytes(bytes);
+    if id == 0 {
+        return Err(invalid("screen serial"));
+    }
+    Ok(id)
+}
+fn pack(grants: super::Grants) -> u8 {
+    let c = grants.controls;
+    u8::from(grants.screen)
+        | (u8::from(grants.power) << 1)
+        | (u8::from(c.input) << 2)
+        | (u8::from(c.media) << 3)
+        | (u8::from(c.slides) << 4)
+}
+fn unpack(flags: u8) -> super::Grants {
+    super::Grants {
+        screen: flags & 1 != 0,
+        power: flags & 2 != 0,
+        controls: super::Controls {
+            input: flags & 4 != 0,
+            media: flags & 8 != 0,
+            slides: flags & 16 != 0,
+        },
     }
 }
 fn pair(op: u8, a: [u8; 2], b: [u8; 2]) -> Vec<u8> {
@@ -193,6 +254,33 @@ fn single(op: u8) -> io::Result<Message> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_access_and_display_selection_use_bounded_records() {
+        for flags in 0..32 {
+            let frame = Message::decode(&[137, flags]).unwrap();
+            assert_eq!(frame.encode(), [137, flags]);
+        }
+        for bytes in [
+            &[25, 2][..],
+            &[138, 2, 3, 0, 0, 0, 7],
+            &[26, 0, 0, 0, 1, 1, 2, 3, 4],
+            &[138, 0, 0],
+        ] {
+            assert_eq!(Message::decode(bytes).unwrap().encode(), bytes);
+        }
+    }
+    #[test]
+    fn malformed_live_updates_are_rejected() {
+        for bytes in [
+            &[137, 32][..],
+            &[138, 2, 2, 0, 0, 0, 7],
+            &[138, 0, 1, 0, 0, 0, 0],
+            &[138, 1, 0],
+            &[25],
+        ] {
+            assert!(Message::decode(bytes).is_err());
+        }
+    }
     use super::*;
     #[test]
     fn control_opcodes_roundtrip() {

@@ -139,8 +139,8 @@ impl Edit {
                 permissions(ui, l, &mut d.grants);
                 if d.online {
                     ui.weak(l.text(
-                        "Applying permissions ends the current session.",
-                        "При изменении прав текущий сеанс завершится.",
+                        "Changes apply to this session immediately.",
+                        "Новые права сразу применятся к текущему сеансу.",
                     ));
                 }
             }

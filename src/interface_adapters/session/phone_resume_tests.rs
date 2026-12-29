@@ -138,15 +138,20 @@ async fn phone_grants_and_disconnect_are_per_device() {
     assert!(public.borrow().phones.iter().filter(|d| d.online).count() == 2);
     let change = PhoneChange::Edit(ticket.id.clone(), restricted());
     service.change(change).await.unwrap();
-    assert!(first.receive.recv().await.is_none());
-    let mut renewed = resume(&service, &ticket).await.unwrap();
-    check_restricted(renewed.grants);
-    denied(&mut renewed, Command::ReadVolume).await;
+    expect_grants(&mut first).await;
+    denied(&mut first, Command::ReadVolume).await;
     let stop = PhoneChange::Disconnect(ticket.id.clone());
     service.change(stop).await.unwrap();
-    assert!(renewed.receive.recv().await.is_none());
+    assert!(first.receive.recv().await.is_none());
     denied(&mut second, Command::Stream(true)).await;
-    assert!(resume(&service, &ticket).await.is_ok());
+    let renewed = resume(&service, &ticket).await.unwrap();
+    check_restricted(renewed.grants);
+}
+async fn expect_grants(peer: &mut Endpoint) {
+    let Some(Message::Status(Reply::Permissions(grants))) = peer.receive.recv().await else {
+        panic!("missing live grants");
+    };
+    check_restricted(grants);
 }
 
 fn check_restricted(grants: phone_protocol::Grants) {
@@ -158,10 +163,11 @@ fn check_restricted(grants: phone_protocol::Grants) {
 #[test]
 fn phone_input_is_independent_of_screen_and_media_access() {
     use super::super::Action;
+    let display = test_display();
     let policy = super::super::permissions(restricted());
     for action in [
         Action::Primary,
-        Action::Tap(1, 2),
+        Action::Tap(display, 1, 2),
         Action::Enter,
         Action::NextSlide,
         Action::NextTrack,
@@ -169,10 +175,18 @@ fn phone_input_is_independent_of_screen_and_media_access() {
     ] {
         assert!(!policy.allows(&action));
     }
-    assert!(policy.allows(&Action::Frame));
+    assert!(policy.allows(&Action::Frame(display)));
     assert!(policy.allows(&Action::Check));
 }
 
+fn test_display() -> super::super::phone::Display {
+    super::super::phone::Display {
+        left: 0,
+        top: 0,
+        width: 128,
+        height: 64,
+    }
+}
 fn restricted() -> PhoneGrants {
     PhoneGrants {
         screen: true,
@@ -197,4 +211,25 @@ async fn reject_other_key(restarted: &Hub, ticket: &Ticket) {
     let mut invalid = ticket.clone();
     invalid.key = "00".repeat(32);
     assert!(resume(restarted, &invalid).await.is_err());
+}
+
+#[tokio::test]
+async fn resume_reconciles_grant_changes_but_rejects_removed_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = hub(&directory, &state()).await;
+    let (ticket, _peer) = register(&service, "Phone").await;
+    let snapshot = service.registry.lookup(ticket.id.clone()).await.unwrap();
+    let change = PhoneChange::Edit(ticket.id.clone(), restricted());
+    service.change(change).await.unwrap();
+    let (host, mut phone) = peers("Phone").await;
+    service.activate(host, snapshot.clone()).await.unwrap();
+    timeout(Duration::from_secs(3), expect_grants(&mut phone))
+        .await
+        .unwrap();
+    denied(&mut phone, Command::ReadVolume).await;
+    service
+        .change(PhoneChange::Revoke(ticket.id))
+        .await
+        .unwrap();
+    assert!(service.registry.attach(snapshot).await.is_err());
 }

@@ -1,4 +1,4 @@
-use super::{Action, LocalDesktop, Output, phone};
+use super::{Action, LocalDesktop, Output, live::Selected, phone};
 use phone_protocol::video::ScreenEncoder;
 use std::{
     io,
@@ -14,7 +14,7 @@ use tokio::{
 };
 
 pub(super) async fn publish(
-    mut active: watch::Receiver<bool>,
+    mut active: watch::Receiver<Option<Selected>>,
     video: mpsc::Sender<Arc<[u8]>>,
     keyframe: Arc<AtomicBool>,
     access: &super::Access,
@@ -23,7 +23,7 @@ pub(super) async fn publish(
     let mut timer = interval(Duration::from_secs_f64(1.0 / 30.0));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        wait_for_screen(&mut active).await?;
+        let display = wait_for_screen(&mut active).await?;
         let mut encoder = None;
         while !active.has_changed().map_err(io::Error::other)? {
             tokio::select! {
@@ -34,18 +34,18 @@ pub(super) async fn publish(
                 continue;
             };
             let force = keyframe.swap(false, Ordering::AcqRel);
-            let work = Capture::new(encoder, desktop, force, access.clone());
+            let work = Capture::new(encoder, desktop, force, access.clone(), display);
             encoder = work.publish(permit, &active).await?;
         }
     }
 }
 
-async fn wait_for_screen(active: &mut watch::Receiver<bool>) -> io::Result<()> {
-    active
-        .wait_for(|enabled| *enabled)
+async fn wait_for_screen(active: &mut watch::Receiver<Option<Selected>>) -> io::Result<Selected> {
+    let current = active
+        .wait_for(Option::is_some)
         .await
         .map_err(io::Error::other)?;
-    Ok(())
+    (*current).ok_or_else(|| io::Error::other("no selected screen"))
 }
 
 struct Capture<D> {
@@ -53,43 +53,60 @@ struct Capture<D> {
     desktop: D,
     force: bool,
     access: super::Access,
+    display: Selected,
 }
 impl<D: LocalDesktop> Capture<D> {
-    fn new(encoder: Option<ScreenEncoder>, desktop: D, force: bool, access: super::Access) -> Self {
+    fn new(
+        encoder: Option<ScreenEncoder>,
+        desktop: D,
+        force: bool,
+        access: super::Access,
+        display: Selected,
+    ) -> Self {
         Self {
             encoder,
             desktop,
             force,
             access,
+            display,
         }
     }
     async fn publish(
         self,
         permit: mpsc::Permit<'_, Arc<[u8]>>,
-        active: &watch::Receiver<bool>,
+        active: &watch::Receiver<Option<Selected>>,
     ) -> io::Result<Option<ScreenEncoder>> {
-        let (codec, frame) = tokio::task::spawn_blocking(move || self.run())
+        let access = self.access.clone();
+        let display = self.display;
+        let result = tokio::task::spawn_blocking(move || self.run())
             .await
-            .map_err(io::Error::other)??;
-        if active.has_changed().unwrap_or(true) {
+            .map_err(io::Error::other)?;
+        if active.has_changed().unwrap_or(true) || !access.policy().screen {
             return Ok(None);
         }
+        let Ok((codec, frame)) = result else {
+            access.lost(display)?;
+            return Ok(None);
+        };
         if !frame.is_empty() {
-            permit.send(frame.into());
+            permit.send(phone_protocol::video::tag_display(display.serial, frame).into());
         }
         Ok(Some(codec))
     }
 
     fn run(self) -> io::Result<(ScreenEncoder, Vec<u8>)> {
-        if self.access.stream.is_closed() {
+        if !self.access.policy().screen {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let mut codec = match self.encoder {
             Some(value) => value,
             None => ScreenEncoder::new()?,
         };
-        let Output::Frame(frame) =
-            phone::execute(&self.desktop, self.access.grants, Action::Frame)?
+        let Output::Frame(frame) = phone::execute(
+            &self.desktop,
+            self.access.policy(),
+            Action::Frame(self.display.bounds),
+        )?
         else {
             return Err(io::Error::other("screen not available"));
         };

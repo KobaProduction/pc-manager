@@ -13,6 +13,9 @@ use std::{io, net::SocketAddr, time::Duration};
 use tokio::{net::TcpListener, time::timeout};
 
 const IDLE: Duration = Duration::from_secs(12);
+#[path = "phone_live.rs"]
+mod live;
+use live::Access;
 
 fn start(mut request: PhoneRequest, hub: Hub) {
     tokio::spawn(async move {
@@ -262,24 +265,16 @@ async fn report(request: &PhoneRequest, event: PhoneEvent) -> io::Result<()> {
         .map_err(|_| io::Error::other("manager closed"))
 }
 
-#[derive(Clone)]
-struct Access {
-    grants: phone::Permissions,
-    stream: tokio::sync::watch::Sender<bool>,
-}
 trait LocalDesktop: phone::Desktop + Copy + Send + 'static {}
 impl<T: phone::Desktop + Copy + Send + 'static> LocalDesktop for T {}
 
 async fn serve(
     mut endpoint: Endpoint,
-    grants: PhoneGrants,
+    grants: tokio::sync::watch::Receiver<PhoneGrants>,
     desktop: impl LocalDesktop,
+    changes: tokio::sync::watch::Receiver<()>,
 ) -> io::Result<()> {
-    let (enable, active) = tokio::sync::watch::channel(false);
-    let access = Access {
-        grants: permissions(grants),
-        stream: enable,
-    };
+    let (access, active) = Access::new(grants, endpoint.send.clone(), endpoint.live_display);
     let stream = screen::publish(
         active,
         endpoint.transmit.clone(),
@@ -288,8 +283,11 @@ async fn serve(
         desktop,
     );
     tokio::select! {
-        result=stream=>result,
+        biased;
+        result=access.update()=>result,
         result=controls(&mut endpoint,&access,desktop)=>result,
+        result=access.layouts(changes,desktop)=>result,
+        result=stream=>result,
     }
 }
 async fn controls(
@@ -320,16 +318,20 @@ async fn dispatch(
     request: &Access,
     desktop: impl LocalDesktop,
 ) -> io::Result<Option<Reply>> {
-    if !command.allowed(request.grants.screen) {
+    if !command.allowed(request.policy().screen) {
         return Ok(Some(Reply::Denied));
     }
-    if let Command::Stream(active) = command {
-        request
-            .stream
-            .send_if_modified(|previous| std::mem::replace(previous, active) != active);
-        return Ok(None);
+    match command {
+        Command::Stream(false) => {
+            request.stop();
+            Ok(None)
+        }
+        Command::Stream(true) => request.select(0, desktop).await,
+        Command::Monitor(index) => request.select(index, desktop).await,
+        Command::Tap(x, y) => request.tap(0, x, y, desktop).await,
+        Command::ViewTap(id, x, y) => request.tap(id, x, y, desktop).await,
+        other => apply_command(other, request, desktop).await,
     }
-    apply_command(command, request, desktop).await
 }
 async fn apply_command(
     command: Command,
@@ -355,13 +357,12 @@ async fn execute(
     request: &Access,
     desktop: impl phone::Desktop + Send + 'static,
 ) -> io::Result<Output> {
-    let events = request.stream.clone();
-    let policy = request.grants;
+    let access = request.clone();
     let completion = tokio::task::spawn_blocking(move || {
-        if events.is_closed() {
+        if access.closed() {
             return Err(io::Error::other("cancelled"));
         }
-        phone::execute(&desktop, policy, action)
+        phone::execute(&desktop, access.policy(), action)
     });
     timeout(IDLE, completion).await?.map_err(io::Error::other)?
 }
@@ -394,7 +395,6 @@ fn keyboard_or_display(command: Command) -> Option<Action> {
         Command::Text(text) => Action::Type(text),
         Command::Enter => Action::Enter,
         Command::Backspace => Action::Backspace,
-        Command::Tap(x, y) => Action::Tap(x, y),
         Command::Ping => Action::Check,
         other => return presentation_or_power(&other),
     })

@@ -120,4 +120,8 @@
     <string name="pair_available">Доступно новое сопряжение</string>
     <string name="pair_again_hint">ПК принимает новые подключения. Текущий ключ сохранится до завершения сопряжения.</string>
     <string name="remote_no_controls">Доступных вкладок нет. Измените права телефона на ПК.</string>
+    <string name="remote_fit_screen">Вписать в экран</string>
+    <string name="remote_next_screen">Следующий монитор</string>
+    <string name="remote_retry_screen">Повторить</string>
+    <string name="remote_screen_lost">Экран недоступен</string>
 </resources>
